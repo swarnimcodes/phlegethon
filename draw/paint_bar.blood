@@ -1,0 +1,158 @@
+/// The bar and its icons.
+namespace phlegethon
+
+/// Draws `ops` and writes the premultiplied ARGB8888 pixels into the shared memory `memory` at `offset`.
+fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Pixels, Shapes, Strokes, Sys, std.sys.Fs } {
+    let surface = Gfx.surface_new(ARGB32, width, height)
+    let context = Gfx.context_new(surface)
+    sharpen(context)
+    let layout = Gfx.layout_new(context)
+    Gfx.layout_set_single_line(layout, 1)
+    Gfx.layout_set_ellipsize(layout, ELLIPSIZE_END)
+    let ui_font = load_font(theme.font)
+    let mono_font = load_font(theme.mono_font)
+    // The chips are never rounder than the pieces that hold them.
+    let corner: i32 = 0
+    for op in ops {
+        match op {
+            .Left { x, room, title, color, panel, radius } => {
+                corner = radius
+                let (tw, th) = set_text(layout, ui_font, title, room)
+                let shown = !title.is_empty() && room > 0
+                set_rgb(context, panel)
+                rounded(context, 0, 0, if shown { x + tw + PAD + 2 } else { x - PAD + BAR_INSET }, height, radius)
+                if shown { show_at(context, layout, x, (height - th) / 2, color) }
+            }
+            .Clock { text, color, panel, radius } => {
+                let (tw, th) = set_text(layout, ui_font, text, -1)
+                let w = tw + 2 * PAD + 8
+                set_rgb(context, panel)
+                rounded(context, (width - w) / 2, 0, w, height, radius)
+                show_at(context, layout, (width - tw) / 2, (height - th) / 2, color)
+            }
+            .Panel { x, w, color, radius } => {
+                set_rgb(context, color)
+                rounded(context, x, 0, w, height, radius)
+            }
+            .Chip { x, w, color } => {
+                set_rgb(context, color)
+                rounded(context, x + 1, 4, w - 2, height - 8, std.num.min(corner, 6))
+            }
+            .Label { x, w, text, color } => {
+                let (tw, th) = set_text(layout, mono_font, text, -1)
+                show_at(context, layout, x + (w - tw) / 2, (height - th) / 2, color)
+            }
+            .Icon { x, glyph, level, color, faint } => draw_glyph(context, glyph, level, x, (height - 16) / 2, color, faint),
+            .AppIcon { x, icon } => draw_app_icon(context, icon, x, (height - 16) / 2, theme, mut icons, data_dirs),
+        }
+    }
+    Gfx.surface_flush(surface)
+    let size = (width * height * 4).to_u32().to_u64()
+    let _ = Sys.pwrite(memory, Gfx.surface_data(surface), size, offset.to_i64())
+    Gfx.font_free(ui_font)
+    Gfx.font_free(mono_font)
+    Gfx.unref(layout)
+    Gfx.context_free(context)
+    Gfx.surface_free(surface)
+}
+
+extern service Strokes {
+    fn width(context: u64, width: f64) = "cairo_set_line_width"
+    fn cap(context: u64, cap: i32) = "cairo_set_line_cap"
+    fn scale(context: u64, x: f64, y: f64) = "cairo_scale"
+    fn line_to(context: u64, x: f64, y: f64) = "cairo_line_to"
+    fn stroke(context: u64) = "cairo_stroke"
+}
+
+/// A 16 pixel status icon for the bar, sharing its shapes with the level popup.
+fn draw_glyph(context: u64, glyph: Glyph, level: i32, x: i32, y: i32, color: u32, faint: u32) needs { Gfx, Images, Shapes, Strokes } {
+    Images.save(context)
+    Images.translate(context, x.to_f64(), y.to_f64())
+    Strokes.scale(context, 2.0 / 3.0, 2.0 / 3.0)
+    let ink = color * 256 + 255
+    let percent = std.num.max(level, 0).to_u32()
+    match glyph {
+        .Speaker => draw_symbol(context, .Volume, 0, false, 0.0, 0.0, ink),
+        .Muted => draw_symbol(context, .Volume, 0, true, 0.0, 0.0, ink),
+        .Battery => draw_symbol(context, .Unplugged, percent, false, 0.0, 0.0, ink),
+        .Bolt => draw_symbol(context, .Charging, 0, false, 0.0, 0.0, ink),
+        .Wifi => {
+            Strokes.width(context, 2.4)
+            Strokes.cap(context, 1)
+            set_rgb(context, color)
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 19.0, 2.0, 0.0, 4.0 * HALF_PI)
+            Gfx.fill(context)
+            // Arcs above the dot, lit from the inside out as the signal grows.
+            for (ring, radius) in [(1i32, 6.5f64), (2, 11.0), (3, 15.5)] {
+                set_rgb(context, if level >= ring { color } else { faint })
+                Shapes.new_path(context)
+                Shapes.arc(context, 12.0, 19.0, radius, -1.5 * HALF_PI, -0.5 * HALF_PI)
+                Strokes.stroke(context)
+            }
+        }
+        .Bluetooth => {
+            Strokes.width(context, 2.0)
+            Strokes.cap(context, 1)
+            set_rgb(context, color)
+            Shapes.new_path(context)
+            Gfx.move_to(context, 6.5, 7.0)
+            Strokes.line_to(context, 17.0, 17.0)
+            Strokes.line_to(context, 12.0, 22.0)
+            Strokes.line_to(context, 12.0, 2.0)
+            Strokes.line_to(context, 17.0, 7.0)
+            Strokes.line_to(context, 6.5, 17.0)
+            Strokes.stroke(context)
+        }
+    }
+    Images.restore(context)
+}
+
+extern service Pixels {
+    // `memmove` again, this time to fill a cairo surface from bytes.
+    fn copy(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memmove"
+    fn changed(surface: u64) = "cairo_surface_mark_dirty"
+}
+
+/// An application's tray icon, 16 pixels square: a named icon, or the image it sent.
+fn draw_app_icon(context: u64, icon: TrayIcon, x: i32, y: i32, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Pixels, Shapes, std.sys.Fs } {
+    let surface: u64 = 0
+    let width: u32 = ICON.to_u32()
+    let height: u32 = ICON.to_u32()
+    // Surfaces for named icons are cached; the others are made afresh.
+    let owned = false
+    if !icon.icon.is_empty() {
+        let name = icon.icon.clone()
+        if !icon.theme_path.is_empty() {
+            for end in ["svg", "png"] {
+                let own = "${icon.theme_path}/${icon.icon}.$end"
+                if std.sys.Fs.exists(own) ?? false { name = own }
+            }
+        }
+        surface = icon_surface(mut icons, name, theme.icon_theme, data_dirs)
+    } else if icon.width > 0 && icon.height > 0 && icon.width <= 256 && icon.height <= 256 {
+        let pixels: Vec<u8> = std.sys.Fs.read(icon.file) ?? []
+        let size = (icon.width * icon.height * 4).to_u64()
+        if pixels.len() == size {
+            surface = Gfx.surface_new(ARGB32, icon.width.to_i32(), icon.height.to_i32())
+            let _ = Pixels.copy(Gfx.surface_data(surface), pixels.view_of(), size)
+            Pixels.changed(surface)
+            width = icon.width
+            height = icon.height
+            owned = true
+        }
+    }
+    Images.save(context)
+    Images.translate(context, x.to_f64(), y.to_f64())
+    if surface != 0 {
+        Images.scale(context, 16.0 / width.to_u64().to_f64(), 16.0 / height.to_u64().to_f64())
+        Images.source(context, surface, 0.0, 0.0)
+        Images.paint(context)
+    } else {
+        // Nothing to draw: a dot keeps its place clickable.
+        set_rgb(context, theme.muted >> 8)
+        rounded(context, 5, 5, 6, 6, 3)
+    }
+    Images.restore(context)
+    if owned { Gfx.surface_free(surface) }
+}

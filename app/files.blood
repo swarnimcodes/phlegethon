@@ -1,0 +1,59 @@
+/// Where the config, theme and runtime files are.
+namespace phlegethon
+
+fn config_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return .Some("$dir/phlegethon") }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return .Some("$home/.config/phlegethon") }
+    .None
+}
+
+/// The theme file beside the config, or the built-in colours if it is missing or broken.
+fn load_theme() -> Theme needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if config_dir() is .Some(dir) {
+        let path = "$dir/theme"
+        if std.sys.Fs.exists(path) ?? false {
+            try {
+                return parse_theme(std.sys.Fs.read_text(path)?)?
+            } catch {
+                BadLine { line, text } => std.sys.Stdio.eprintln("phlegethon: $path:$line: bad line: $text"),
+                _ => std.sys.Stdio.eprintln("phlegethon: cannot read $path"),
+            }
+        }
+    }
+    Theme {}
+}
+
+/// The user's config, or the built-in one if it is missing or broken, with the theme.
+fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let config = read_config()
+    config.theme = load_theme()
+    config
+}
+
+fn read_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if config_dir() is .Some(dir) {
+        let path = "$dir/config"
+        if std.sys.Fs.exists(path) ?? false {
+            try {
+                return parse_config(std.sys.Fs.read_text(path)?)?
+            } catch {
+                BadLine { line, text } => std.sys.Stdio.eprintln("phlegethon: $path:$line: bad line: $text"),
+                _ => std.sys.Stdio.eprintln("phlegethon: cannot read $path"),
+            }
+        }
+    }
+    parse_config(default_config()) ?? Config.empty()
+}
+
+/// Where state is kept between restarts: one file per Wayland display.
+fn session_path() -> Option<str> needs { std.sys.Env } {
+    runtime_path("state")
+}
+
+/// A file in `$XDG_RUNTIME_DIR` belonging to this display.
+fn runtime_path(kind: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return .None }
+    let display = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "wayland-0"
+    let name = display.replace("/", "-")
+    .Some("$dir/phlegethon-$name.$kind")
+}

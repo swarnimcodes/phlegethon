@@ -1,0 +1,117 @@
+/// What the bar and the media keys read from the machine.
+namespace phlegethon
+
+/// How often the bar's clock and battery are read, in nanoseconds.
+const STATUS_EVERY: u64 = 3_000_000_000
+
+fn two_digits(n: u8) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+/// Runs a short command and returns what it printed, or nothing if it failed or hung.
+fn output_of_command(program: str, args: [str]) -> str needs { std.sys.Process, std.sys.Stdio } {
+    let command = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut command, a)
+    }
+    command.timeout_ns = 1_000_000_000
+    try {
+        std.sys.Process.run(command)?.stdout.clone()
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("phlegethon: could not run ${program}")
+            ""
+        }
+    }
+}
+
+/// Makes a volume or brightness change and reads back where it ended up.
+fn adjust(level: Level, change: Change) -> Option<Reading> needs { std.sys.Process, std.sys.Stdio } {
+    if level == .Brightness {
+        let step = if change == .Up { "5%+" } else { "5%-" }
+        // `-n` keeps the screen from going fully dark.
+        return parse_brightness(output_of_command("brightnessctl", ["-m", "-n", "set", step]))
+    }
+    let target = if level == .Mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }
+    if change == .Toggle {
+        let _ = output_of_command("wpctl", ["set-mute", target.clone(), "toggle"])
+    } else {
+        // Changing the volume also unmutes, so the change can be heard.
+        let _ = output_of_command("wpctl", ["set-mute", target.clone(), "0"])
+        let step = if change == .Up { "5%+" } else { "5%-" }
+        let _ = output_of_command("wpctl", ["set-volume", "-l", "1", target.clone(), step])
+    }
+    parse_wpctl(output_of_command("wpctl", ["get-volume", target]))
+}
+
+/// Whether mains power is connected, or nothing on a machine that has no charger to report.
+fn plugged_in() -> Option<bool> needs { std.sys.Fs } {
+    let dir = "/sys/class/power_supply"
+    let supplies = std.sys.Fs.list(dir) ?? []
+    let found: Option<bool> = .None
+    for e in supplies {
+        let name = e.name.clone()
+        let kind = std.sys.Fs.read_text("$dir/$name/type") ?? ""
+        if kind.trim() != "Mains" { continue }
+        let online = std.sys.Fs.read_text("$dir/$name/online") ?? ""
+        found = .Some((found ?? false) || online.trim() == "1")
+    }
+    found
+}
+
+fn battery_percent() -> u32 needs { std.sys.Fs } {
+    for name in ["BAT0", "BAT1"] {
+        let charge = std.sys.Fs.read_text("/sys/class/power_supply/$name/capacity") ?? ""
+        if (try std.num.parse_u64(charge.trim())).ok() is .Some(n) { return std.num.min(n, 100).to_u32() }
+    }
+    0
+}
+
+fn first_line(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    text.trim().clone()
+}
+
+/// 0 when Bluetooth is off, 1 when on, 2 with a device connected, -1 without an adapter.
+fn bluetooth_state() -> i32 needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("/sys/class/bluetooth") ?? []
+    if entries.is_empty() { return -1 }
+    for e in entries {
+        // Connections appear beside the adapter, as `hci0:11`.
+        if e.name.contains(":") { return 2 }
+    }
+    for e in std.sys.Fs.list("/sys/class/rfkill") ?? [] {
+        let name = e.name.clone()
+        let dir = "/sys/class/rfkill/$name"
+        if first_line("$dir/type") == "bluetooth" && first_line("$dir/soft") == "0" { return 1 }
+    }
+    0
+}
+
+/// Everything the bar shows besides windows: the time and the state of the machine.
+fn read_status() -> Status needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let s = Status { tray: [] }
+    if runtime_path("tray") is .Some(path) { s.tray = parse_tray(std.sys.Fs.read_text(path) ?? "") }
+    if parse_wireless(std.sys.Fs.read_text("/proc/net/wireless") ?? "") is .Some(bars) { s.wifi = bars }
+    s.bluetooth = bluetooth_state()
+    if parse_wpctl(output_of_command("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"])) is .Some(r) {
+        s.volume = r.percent.to_i32()
+        s.muted = r.muted
+    }
+    for name in ["BAT0", "BAT1"] {
+        let dir = "/sys/class/power_supply/$name"
+        let charge = first_line("$dir/capacity")
+        if (try std.num.parse_u64(charge)).ok() is .Some(n) {
+            s.battery = std.num.min(n, 100).to_u32().to_i32()
+            s.charging = first_line("$dir/status") == "Charging"
+            break
+        }
+    }
+    if (try std.time.local(std.sys.Clock.wall())).ok() is .Some(now) {
+        let day = std.time.weekday_short(std.time.weekday(now.date))
+        let month = std.time.month_short(now.date.month)
+        let date: u8 = now.date.day
+        s.clock = "$day $date $month  ${two_digits(now.time.hour)}:${two_digits(now.time.minute)}"
+    }
+    s
+}

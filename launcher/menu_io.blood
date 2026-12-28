@@ -1,0 +1,65 @@
+/// Running the programs behind the dropdowns.
+namespace phlegethon
+
+/// A line of text where the rows were. Choosing it does nothing.
+fn status_row(text: str) -> Row {
+    Row { title: text.clone(), detail: "", icon: "", act: .Complete("") }
+}
+
+fn menu_title(menu: str) -> str {
+    if menu == "wifi" {
+        "Wi-Fi"
+    } else if menu == "bluetooth" {
+        "Bluetooth"
+    } else if menu == "power" {
+        "Power"
+    } else {
+        "Menu"
+    }
+}
+
+fn menu_rows(menu: str) -> Vec<Row> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } {
+    // An application's menu arrives as `tray`, its bus name and its object, tab separated.
+    let parts = menu.split("\t")
+    if parts.len() == 3 { return tray_menu_rows(parts[1], parts[2]) }
+    if menu == "power" {
+        return power_rows(output_of_command("powerprofilesctl", ["list"]), output_of_command("powerprofilesctl", ["get"]))
+    }
+    if menu == "wifi" {
+        let radio = output_of_command("nmcli", ["radio", "wifi"])
+        let list = output_of_command("nmcli", ["-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID", "device", "wifi", "list", "--rescan", "no"])
+        let saved = output_of_command("nmcli", ["-t", "-f", "NAME,TYPE", "connection", "show"])
+        return wifi_rows(radio.trim() == "enabled", list, saved)
+    }
+    let show = output_of_command("bluetoothctl", ["show"])
+    let paired = output_of_command("bluetoothctl", ["devices", "Paired"])
+    let connected = output_of_command("bluetoothctl", ["devices", "Connected"])
+    let found = output_of_command("bluetoothctl", ["devices"])
+    bluetooth_rows(show.contains("Powered: yes"), paired, connected, found)
+}
+
+/// Runs a job. Answers with nothing if it worked, and a short reason if not.
+fn run_job(j: Job) -> str needs { std.sys.Process, std.sys.Stdio } {
+    let command = std.sys.command(j.program)
+    for a in j.args {
+        std.sys.arg(mut command, a)
+    }
+    command.timeout_ns = 45_000_000_000
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false }
+    let worked = false
+    try {
+        let child = std.sys.spawn_io(command, options)?
+        // Whatever the write does, the child still has to be closed.
+        let sent = (try { child.write_all(std.bytes.of_str(j.input).view_of())? }).is_ok()
+        if !sent { std.sys.Stdio.eprintln("phlegethon: cannot write to ${j.program}") }
+        let done = std.sys.IoChild.close(move child)?
+        worked = done.status == std.sys.Exit.Code { code: 0 }
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("phlegethon: could not run ${j.program}"),
+    }
+    if worked { return "" }
+    if !j.undo.is_empty() {
+        let _ = output_of_command(j.program, j.undo)
+    }
+    if j.input.is_empty() { "That did not work" } else { "Could not connect. Check the password." }
+}

@@ -1,0 +1,121 @@
+/// The launcher and dropdown panel.
+namespace phlegethon
+
+/// The theme's font family at its size plus `extra` points.
+fn resized(font: str, extra: u64) -> str {
+    let words = font.split(" ")
+    let .Some(points) = (try std.num.parse_u64(words[words.len() - 1])).ok() else { return font.clone() }
+    let family: Vec<str> = []
+    for i in 0..words.len() - 1 {
+        family.push(words[i].clone())
+    }
+    let name = std.text.join(family, " ")
+    "$name ${points + extra}"
+}
+
+/// Draws the launcher and writes premultiplied ARGB pixels into `memory` at `offset`.
+/// Below full `opacity` the panel is faded and sits a little low, so that it rises into place.
+fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Shapes, Strokes, Sys, std.sys.Fs } {
+    let width = l.width()
+    let height = Launcher.height()
+    let surface = Gfx.surface_new(ARGB32, width, height)
+    let context = Gfx.context_new(surface)
+    sharpen(context)
+
+    Images.translate(context, 0.0, (1.0 - opacity) * 10.0)
+    Shapes.push_group(context)
+
+    let rows = std.num.min(std.num.max(l.rows.len(), 1), ROWS).to_u32().to_i32()
+    let panel_h = INPUT_H + rows * ROW_H + FOOT
+    // A soft shadow: faint rounded rectangles, each a little larger than the next.
+    for spread in 1..=SHADOW - 8 {
+        set_rgba(context, 0x000000ff, 0.018)
+        rounded(context, SHADOW - spread, SHADOW - spread + 6, l.panel + 2 * spread, panel_h + 2 * spread, 16 + spread)
+    }
+    set_rgba(context, theme.surface, 0.9)
+    rounded(context, SHADOW - 1, SHADOW - 1, l.panel + 2, panel_h + 2, 17)
+    set_rgba(context, theme.background, 0.97)
+    rounded(context, SHADOW, SHADOW, l.panel, panel_h, 16)
+
+    let layout = Gfx.layout_new(context)
+    Gfx.layout_set_single_line(layout, 1)
+    Gfx.layout_set_ellipsize(layout, ELLIPSIZE_END)
+    let big = load_font(resized(theme.font, 7))
+    let normal = load_font(resized(theme.font, 1))
+    let small = load_font(theme.font)
+    let text_x = SHADOW + 22
+    let room = l.panel - 44
+
+    let empty = l.query.is_empty()
+    let typed = if empty { l.placeholder() } else { l.typed() }
+    let (typed_w, typed_h) = set_text(layout, big, typed, room)
+    let typed_y = SHADOW + (INPUT_H - typed_h) / 2
+    show_at(context, layout, text_x, typed_y, (if empty { theme.muted } else { theme.text }) >> 8)
+    // The text cursor.
+    set_rgba(context, theme.accent, 1.0)
+    Gfx.rectangle(context, (text_x + if empty { -3 } else { typed_w + 2 }).to_f64(), typed_y.to_f64(), 2.0, typed_h.to_f64())
+    Gfx.fill(context)
+    set_rgba(context, theme.surface, 0.6)
+    Gfx.rectangle(context, SHADOW.to_f64(), (SHADOW + INPUT_H - 1).to_f64(), l.panel.to_f64(), 1.0)
+    Gfx.fill(context)
+
+    let top = SHADOW + INPUT_H + FOOT / 2
+    if l.rows.is_empty() {
+        let (_, h) = set_text(layout, normal, "No matches", room)
+        show_at(context, layout, text_x, top + (ROW_H - h) / 2, theme.muted >> 8)
+    }
+    let first = l.first_row()
+    let last = std.num.min(first + ROWS, l.rows.len())
+    for row in first..last {
+        let y = top + (row - first).to_u32().to_i32() * ROW_H
+        let selected = row == l.selected
+        if selected {
+            set_rgba(context, theme.accent, 1.0)
+            rounded(context, SHADOW + 8, y + 2, l.panel - 16, ROW_H - 4, 9)
+        }
+        let ink = if selected { readable_on(theme.accent) >> 8 } else { theme.text >> 8 }
+        let faint = if selected { ink } else { theme.muted >> 8 }
+        let (dw, dh) = set_text(layout, small, l.rows[row].detail, 220)
+        show_at(context, layout, SHADOW + l.panel - 22 - dw, y + (ROW_H - dh) / 2, faint)
+        let icon_x = SHADOW + 20
+        let icon_y = y + (ROW_H - ICON) / 2
+        let icon = icon_surface(mut icons, l.rows[row].icon, theme.icon_theme, data_dirs)
+        let swatch = l.rows[row].swatch
+        if l.rows[row].glyph is .Some(glyph) {
+            let tint = if selected { readable_on(theme.accent) >> 8 } else if l.rows[row].marked { theme.accent >> 8 } else { theme.text >> 8 }
+            draw_glyph(context, glyph, l.rows[row].level, icon_x + 6, icon_y + 6, tint, if selected { tint } else { theme.surface >> 8 })
+        } else if swatch != 0 {
+            set_rgba(context, 0xffffffff, 0.5)
+            rounded(context, icon_x, icon_y, ICON, ICON, 7)
+            set_rgba(context, swatch, 1.0)
+            rounded(context, icon_x + 1, icon_y + 1, ICON - 2, ICON - 2, 6)
+        } else if icon != 0 {
+            draw_icon(context, icon, icon_x, icon_y)
+        } else if l.title.is_empty() {
+            // No image: a tile with the first letter.
+            set_rgba(context, theme.surface, 1.0)
+            rounded(context, icon_x, icon_y, ICON, ICON, 7)
+            let name = l.rows[row].title.clone()
+            let end = name.floor_char_boundary(1)
+            let letter: str = name[0..std.num.max(end, 1)]
+            let (lw, lh) = set_text(layout, normal, letter, -1)
+            show_at(context, layout, icon_x + (ICON - lw) / 2, icon_y + (ICON - lh) / 2, theme.text >> 8)
+        }
+        let name_x = icon_x + ICON + 14
+        let (_, h) = set_text(layout, normal, l.rows[row].title, SHADOW + l.panel - 22 - dw - 16 - name_x)
+        show_at(context, layout, name_x, y + (ROW_H - h) / 2, ink)
+    }
+
+    Shapes.pop_group(context)
+    Shapes.paint_alpha(context, opacity)
+
+    Gfx.surface_flush(surface)
+    let size = (width * height * 4).to_u32().to_u64()
+    let _ = Sys.pwrite(memory, Gfx.surface_data(surface), size, offset.to_i64())
+    for font in [big, normal, small] {
+        Gfx.font_free(font)
+    }
+    Gfx.unref(layout)
+    Gfx.context_free(context)
+    Gfx.surface_free(surface)
+}

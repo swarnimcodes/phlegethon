@@ -41,14 +41,15 @@ pub const MODULE_PAD: i32 = 6
 pub fn module_slots(s: Status) -> Vec<Slot> {
     let slots: Vec<Slot> = []
     let x = MODULE_PAD
-    for i in 0..s.tray.len() {
-        slots.push(Slot { module: .Tray(i), x, w: 26 })
-        x += 26
-    }
     for (module, shown, w) in [(Module.Wifi, s.wifi >= 0, 30i32), (.Bluetooth, s.bluetooth >= 0, 26), (.Volume, s.volume >= 0, 70), (.Battery, s.battery >= 0, 70)] {
         if !shown { continue }
         slots.push(Slot { module, x, w })
         x += w
+    }
+    // Applications' icons come last, so they never shift the system ones along.
+    for i in 0..s.tray.len() {
+        slots.push(Slot { module: .Tray(i), x, w: 26 })
+        x += 26
     }
     slots
 }

@@ -45,8 +45,7 @@ test "tray icons answer to the button used" {
     let icon = TrayIcon { service: ":1.5", path: "/item", menu: "/menu" }
     wm.set_status(Status { volume: 40, tray: [icon] }, mut out)
     wm.handle(event(MANAGER, 2, []), mut out)
-    let right = modules_width(module_slots(wm.status))
-    enter(mut wm, 1000 - right + 12, mut out)
+    enter(mut wm, 1000 - MODULE_PAD - 13, mut out)
     assert wm.hover == Hit.Status(.Tray(0))
     for button in [272u32, 273] {
         wm.handle(event(wm.pointer, 3, [1, 0, button, 1]), mut out)

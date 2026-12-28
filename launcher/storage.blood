@@ -1,0 +1,79 @@
+/// What the launcher reads and writes on disk.
+namespace phlegethon
+
+/// `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, most preferred first.
+fn data_dirs() -> Vec<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let dirs: Vec<str> = [std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"]
+    let system = std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
+    for d in system.split(":") {
+        dirs.push(d.clone())
+    }
+    dirs
+}
+
+fn installed_apps() -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
+    let apps: Vec<App> = []
+    // A file hides one of the same name in a later directory, even if it lists nothing.
+    let seen: Vec<str> = []
+    for data in data_dirs() {
+        let dir = "$data/applications"
+        let entries = std.sys.Fs.list(dir) ?? []
+        for e in entries {
+            if !e.name.ends_with(".desktop") || seen.contains(e.name) { continue }
+            seen.push(e.name.clone())
+            let name = e.name.clone()
+            if parse_desktop(std.sys.Fs.read_text("$dir/$name") ?? "") is .Some(app) { apps.push(app.clone()) }
+        }
+    }
+    apps
+}
+
+/// Where launch counts are kept.
+fn uses_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "$home/.local/state"
+    "$state/phlegethon"
+}
+
+/// Counts a launch. Losing the count is not worth stopping the launch for.
+fn remember_use(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dir = uses_dir()
+    let path = "$dir/launches"
+    let text = record_use(std.sys.Fs.read_text(path) ?? "", name)
+    let made = (try std.sys.Fs.make_dir_all(dir)).is_ok()
+    if !made || (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())).is_err() {
+        std.sys.Stdio.eprintln("phlegethon: cannot write $path")
+    }
+}
+
+fn load_commands() -> Vec<Command> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if config_dir() is .Some(dir) {
+        let path = "$dir/commands"
+        if std.sys.Fs.exists(path) ?? false {
+            try {
+                return parse_commands(std.sys.Fs.read_text(path)?)?
+            } catch {
+                BadLine { line, text } => std.sys.Stdio.eprintln("phlegethon: $path:$line: bad line: $text"),
+                _ => std.sys.Stdio.eprintln("phlegethon: cannot read $path"),
+            }
+        }
+    }
+    try { parse_commands(default_commands())? } catch { BadLine { .. } => [] }
+}
+
+/// The theme file's text, or nothing if there is none.
+fn theme_text() -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = config_dir() else { return "" }
+    std.sys.Fs.read_text("$dir/theme") ?? ""
+}
+
+fn save_palette(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(dir) = config_dir() else { return }
+    let path = "$dir/theme"
+    let text = with_palette(theme_text(), name)
+    let made = (try std.sys.Fs.make_dir_all(dir)).is_ok()
+    if !made || (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())).is_err() {
+        std.sys.Stdio.eprintln("phlegethon: cannot write $path")
+    }
+}

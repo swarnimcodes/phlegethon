@@ -1,0 +1,135 @@
+/// The volume, brightness and charger popup.
+namespace phlegethon
+
+/// A speaker, a microphone, a sun, a bolt or a battery, drawn in a 24 pixel box at `x`, `y`.
+fn draw_symbol(context: u64, level: Level, percent: u32, muted: bool, x: f64, y: f64, color: u32) needs { Gfx, Images, Shapes, Strokes } {
+    Images.save(context)
+    Images.translate(context, x, y)
+    set_rgba(context, color, 1.0)
+    Strokes.width(context, 2.0)
+    Strokes.cap(context, 1)
+    match level {
+        .Charging => {
+            Shapes.new_path(context)
+            Gfx.move_to(context, 14.0, 2.0)
+            Strokes.line_to(context, 5.0, 13.5)
+            Strokes.line_to(context, 11.0, 13.5)
+            Strokes.line_to(context, 10.0, 22.0)
+            Strokes.line_to(context, 19.0, 10.5)
+            Strokes.line_to(context, 13.0, 10.5)
+            Shapes.close_path(context)
+            Gfx.fill(context)
+        }
+        .Unplugged => {
+            // A battery, filled as far as it is charged.
+            Shapes.new_path(context)
+            Gfx.move_to(context, 3.0, 7.0)
+            Strokes.line_to(context, 18.0, 7.0)
+            Strokes.line_to(context, 18.0, 17.0)
+            Strokes.line_to(context, 3.0, 17.0)
+            Shapes.close_path(context)
+            Strokes.stroke(context)
+            Gfx.rectangle(context, 20.0, 10.0, 2.0, 4.0)
+            Gfx.fill(context)
+            Gfx.rectangle(context, 5.0, 9.0, 11.0 * std.num.min(percent, 100).to_u64().to_f64() / 100.0, 6.0)
+            Gfx.fill(context)
+        }
+        .Volume => {
+            Shapes.new_path(context)
+            Gfx.move_to(context, 3.0, 9.0)
+            Strokes.line_to(context, 7.0, 9.0)
+            Strokes.line_to(context, 12.0, 4.0)
+            Strokes.line_to(context, 12.0, 20.0)
+            Strokes.line_to(context, 7.0, 15.0)
+            Strokes.line_to(context, 3.0, 15.0)
+            Shapes.close_path(context)
+            Gfx.fill(context)
+            if !muted {
+                for radius in [4.5f64, 8.5] {
+                    Shapes.new_path(context)
+                    Shapes.arc(context, 12.5, 12.0, radius, -0.8, 0.8)
+                    Strokes.stroke(context)
+                }
+            }
+        }
+        .Mic => {
+            rounded(context, 9, 3, 6, 11, 3)
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 11.0, 6.5, 0.0, 2.0 * HALF_PI)
+            Strokes.stroke(context)
+            Gfx.move_to(context, 12.0, 17.5)
+            Strokes.line_to(context, 12.0, 21.0)
+            Strokes.stroke(context)
+        }
+        .Brightness => {
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 12.0, 4.5, 0.0, 4.0 * HALF_PI)
+            Gfx.fill(context)
+            // Eight rays, as start and end points around the centre.
+            let rays: Vec<f64> = [0.0, 1.0, 0.707, 0.707, 1.0, 0.0, 0.707, -0.707, 0.0, -1.0, -0.707, -0.707, -1.0, 0.0, -0.707, 0.707]
+            for i in 0..8u64 {
+                let dx = rays[i * 2]
+                let dy = rays[i * 2 + 1]
+                Gfx.move_to(context, 12.0 + dx * 7.5, 12.0 + dy * 7.5)
+                Strokes.line_to(context, 12.0 + dx * 10.0, 12.0 + dy * 10.0)
+                Strokes.stroke(context)
+            }
+        }
+    }
+    if muted {
+        Gfx.move_to(context, 3.0, 3.0)
+        Strokes.line_to(context, 21.0, 21.0)
+        Strokes.stroke(context)
+    }
+    Images.restore(context)
+}
+
+/// Draws the level popup: a pill holding a symbol, a track and the number.
+fn paint_osd(memory: i32, offset: u64, level: Level, reading: Reading, alpha: f64, theme: Theme) needs { Gfx, Images, Shapes, Strokes, Sys } {
+    let surface = Gfx.surface_new(ARGB32, OSD_W, OSD_H)
+    let context = Gfx.context_new(surface)
+    sharpen(context)
+    Shapes.push_group(context)
+    // Solid fill inside a clearly drawn one pixel edge.
+    set_rgba(context, theme.muted, 0.7)
+    rounded(context, 0, 0, OSD_W, OSD_H, OSD_H / 2)
+    set_rgba(context, theme.background, 1.0)
+    rounded(context, 1, 1, OSD_W - 2, OSD_H - 2, OSD_H / 2 - 1)
+
+    let muted = reading.muted
+    let strong = if muted { theme.muted } else { theme.text }
+    let power = level == .Charging || level == .Unplugged
+    let ink = if level == .Charging { theme.accent } else { strong }
+    draw_symbol(context, level, reading.percent, muted, 20.0, 14.0, ink)
+    let track_x = 58
+    let layout = Gfx.layout_new(context)
+    let font = load_font(resized(theme.font, 2))
+    let number = if power { "${reading.percent}%" } else { "${reading.percent}" }
+    let (w, h) = set_text(layout, font, number, -1)
+    show_at(context, layout, OSD_W - 20 - w, (OSD_H - h) / 2, strong >> 8)
+    if power {
+        // Words say it more clearly than a track would.
+        let words = if level == .Charging { "Charging" } else { "On battery" }
+        let (_, wh) = set_text(layout, font, words, -1)
+        show_at(context, layout, track_x, (OSD_H - wh) / 2, strong >> 8)
+    } else {
+        let track_w = OSD_W - track_x - 62
+        set_rgba(context, theme.surface, 1.0)
+        rounded(context, track_x, OSD_H / 2 - 4, track_w, 8, 4)
+        let filled = std.num.min(reading.percent, 100).to_i32() * track_w / 100
+        if filled > 0 {
+            set_rgba(context, if muted { theme.muted } else { theme.accent }, 1.0)
+            rounded(context, track_x, OSD_H / 2 - 4, std.num.max(filled, 8), 8, 4)
+        }
+    }
+    Shapes.pop_group(context)
+    Shapes.paint_alpha(context, alpha)
+
+    Gfx.surface_flush(surface)
+    let size = (OSD_W * OSD_H * 4).to_u32().to_u64()
+    let _ = Sys.pwrite(memory, Gfx.surface_data(surface), size, offset.to_i64())
+    Gfx.font_free(font)
+    Gfx.unref(layout)
+    Gfx.context_free(context)
+    Gfx.surface_free(surface)
+}

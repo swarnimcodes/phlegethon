@@ -124,35 +124,24 @@ second.
 
 ## Layout of the source
 
-| File | Contents |
+| Path | Contents |
 |---|---|
-| `wire.blood` | Wayland message encoding and decoding |
-| `config.blood`, `default_config.blood` | config parser and built-in config |
-| `theme.blood` | colors and the theme file |
-| `layout.blood` | tiling, as pure functions |
-| `state.blood`, `actions.blood` | the model: river's events and key actions |
-| `emit.blood` | manage and render sequences |
-| `monitors.blood` | monitor names, modes and workspace assignment |
-| `osd.blood` | the volume and brightness popup |
-| `dbus.blood`, `tray.blood`, `traymenu.blood`, `tray_main.blood` | the system tray and application menus |
-| `menus.blood` | the Wi-Fi and Bluetooth dropdowns |
-| `pointer.blood` | hovering and scrolling over the bar |
-| `status.blood` | what the bar shows on the right |
-| `calc.blood` | the launcher's calculator |
-| `commands.blood` | the launcher's `!` searches and `/` actions |
-| `input.blood` | touchpad settings |
-| `session.blood` | the state kept across a restart |
-| `bar.blood`, `paint.blood` | the built-in bar, and drawing with Cairo and Pango |
-| `apps.blood`, `icons.blood`, `launcher.blood`, `launcher_main.blood` | the launcher: desktop files and search, its model, and its Wayland client |
-| `main.blood` | the socket, globals, clock and spawning |
-| `system.blood` | libc calls for shared memory and passing it to river |
+| `main.blood` | arguments: the window manager, launcher, dropdowns or tray |
+| `app/` | the connection to river and its loop, config files, sensor readings |
+| `wm/` | the model, river's events, key actions, tiling, monitors, restarts |
+| `wayland/` | Wayland message encoding and the libc calls |
+| `bar/` | what the bar shows, pointer handling, the volume and charger popup |
+| `launcher/` | the launcher, calculator, commands and dropdowns |
+| `tray/` | D-Bus, the system tray and application menus |
+| `config/` | config parser, built-in config and theme |
+| `draw/` | drawing with Cairo and Pango, icons |
 
-Only `main.blood` and `system.blood` do I/O, so the tests drive the window manager with synthetic events.
+The window manager's logic is kept apart from its I/O, so the tests drive it with synthetic events. Tests sit beside the code they cover.
 
 ## Not done
 
 - No IPC, window rules, animations or pinned windows
-- The bar is drawn at scale 1 and has no tray, volume or network
+- The bar is drawn at scale 1
 - Interactive resize always drags the bottom-right corner
 - Multiple monitors have only been tested in a nested river, not on real hardware
 - No setup screen for a new monitor; edit the config

@@ -1,0 +1,113 @@
+/// Turns the bar's drawing operations into pixels, with Cairo and Pango so that any installed
+/// font and any script work. Used by `main.blood` only; the model just says what to draw.
+namespace phlegethon
+
+extern service Gfx {
+    fn surface_new(format: i32, width: i32, height: i32) -> u64 = "cairo_image_surface_create"
+    fn surface_data(surface: u64) -> u64 = "cairo_image_surface_get_data"
+    fn surface_flush(surface: u64) = "cairo_surface_flush"
+    fn surface_free(surface: u64) = "cairo_surface_destroy"
+    fn context_new(surface: u64) -> u64 = "cairo_create"
+    fn context_free(context: u64) = "cairo_destroy"
+    fn set_color(context: u64, r: f64, g: f64, b: f64) = "cairo_set_source_rgb"
+    fn rectangle(context: u64, x: f64, y: f64, width: f64, height: f64) = "cairo_rectangle"
+    fn fill(context: u64) = "cairo_fill"
+    fn move_to(context: u64, x: f64, y: f64) = "cairo_move_to"
+    fn layout_new(context: u64) -> u64 = "pango_cairo_create_layout"
+    fn layout_show(context: u64, layout: u64) = "pango_cairo_show_layout"
+    fn layout_set_font(layout: u64, font: u64) = "pango_layout_set_font_description"
+    fn layout_set_text(layout: u64, text: [u8]) = "pango_layout_set_text"
+    fn layout_set_width(layout: u64, width: i32) = "pango_layout_set_width"
+    fn layout_set_ellipsize(layout: u64, mode: i32) = "pango_layout_set_ellipsize"
+    fn layout_set_single_line(layout: u64, on: i32) = "pango_layout_set_single_paragraph_mode"
+    fn layout_size(layout: u64, @ptr mut width: [i32], @ptr mut height: [i32]) = "pango_layout_get_pixel_size"
+    fn font_new(@ptr description: [u8]) -> u64 = "pango_font_description_from_string"
+    fn font_free(font: u64) = "pango_font_description_free"
+    fn unref(object: u64) = "g_object_unref"
+    fn font_options_new() -> u64 = "cairo_font_options_create"
+    fn hint_style(options: u64, style: i32) = "cairo_font_options_set_hint_style"
+    fn hint_metrics(options: u64, metrics: i32) = "cairo_font_options_set_hint_metrics"
+    fn set_font_options(context: u64, options: u64) = "cairo_set_font_options"
+    fn font_options_free(options: u64) = "cairo_font_options_destroy"
+}
+
+const PANGO_SCALE: i32 = 1024
+
+const ELLIPSIZE_END: i32 = 3
+
+fn set_rgb(context: u64, rgb: u32) needs { Gfx } {
+    let r = ((rgb >> 16) & 0xff).to_f64() / 255.0
+    let g = ((rgb >> 8) & 0xff).to_f64() / 255.0
+    let b = (rgb & 0xff).to_f64() / 255.0
+    Gfx.set_color(context, r, g, b)
+}
+
+/// A Pango font description from a theme setting such as `Inter 11`.
+/// Snaps glyph stems and baselines to the pixel grid. Layouts made from `context` inherit it.
+fn sharpen(context: u64) needs { Gfx } {
+    let options = Gfx.font_options_new()
+    Gfx.hint_style(options, 3)
+    Gfx.hint_metrics(options, 2)
+    Gfx.set_font_options(context, options)
+    Gfx.font_options_free(options)
+}
+
+fn load_font(description: str) -> u64 needs { Gfx } {
+    let bytes = std.bytes.of_str(description)
+    bytes.push(0)
+    Gfx.font_new(bytes.view_of())
+}
+
+/// Puts `text` in the layout and answers its width in pixels, at most `room` if that is set.
+fn set_text(layout: u64, font: u64, text: str, room: i32) -> (i32, i32) needs { Gfx } {
+    Gfx.layout_set_font(layout, font)
+    Gfx.layout_set_width(layout, if room < 0 { -1 } else { room * PANGO_SCALE })
+    let bytes = std.bytes.of_str(text)
+    Gfx.layout_set_text(layout, bytes.view_of())
+    let w: Vec<i32> = [0]
+    let h: Vec<i32> = [0]
+    Gfx.layout_size(layout, mut w.items.slice_mut(0, 1), mut h.items.slice_mut(0, 1))
+    (w[0], h[0])
+}
+
+fn show_at(context: u64, layout: u64, x: i32, y: i32, color: u32) needs { Gfx } {
+    set_rgb(context, color)
+    Gfx.move_to(context, x.to_f64(), y.to_f64())
+    Gfx.layout_show(context, layout)
+}
+
+extern service Shapes {
+    fn set_rgba(context: u64, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba"
+    fn arc(context: u64, x: f64, y: f64, radius: f64, from: f64, to: f64) = "cairo_arc"
+    fn new_path(context: u64) = "cairo_new_path"
+    fn close_path(context: u64) = "cairo_close_path"
+    fn push_group(context: u64) = "cairo_push_group"
+    fn pop_group(context: u64) = "cairo_pop_group_to_source"
+    fn paint_alpha(context: u64, alpha: f64) = "cairo_paint_with_alpha"
+}
+
+const ARGB32: i32 = 0
+
+const HALF_PI: f64 = 1.5707963267948966
+
+fn set_rgba(context: u64, color: u32, alpha: f64) needs { Shapes } {
+    let r = ((color >> 24) & 0xff).to_f64() / 255.0
+    let g = ((color >> 16) & 0xff).to_f64() / 255.0
+    let b = ((color >> 8) & 0xff).to_f64() / 255.0
+    Shapes.set_rgba(context, r, g, b, alpha)
+}
+
+fn rounded(context: u64, x: i32, y: i32, w: i32, h: i32, radius: i32) needs { Gfx, Shapes } {
+    let r = radius.to_f64()
+    let left = x.to_f64()
+    let top = y.to_f64()
+    let right = left + w.to_f64()
+    let bottom = top + h.to_f64()
+    Shapes.new_path(context)
+    Shapes.arc(context, right - r, top + r, r, -HALF_PI, 0.0)
+    Shapes.arc(context, right - r, bottom - r, r, 0.0, HALF_PI)
+    Shapes.arc(context, left + r, bottom - r, r, HALF_PI, 2.0 * HALF_PI)
+    Shapes.arc(context, left + r, top + r, r, 2.0 * HALF_PI, 3.0 * HALF_PI)
+    Shapes.close_path(context)
+    Gfx.fill(context)
+}

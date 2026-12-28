@@ -1,0 +1,115 @@
+/// The config file: one directive per line, `#` starts a comment line.
+namespace phlegethon
+
+@derive(Copy, Eq, Show)
+pub enum Layout {
+    Bsp
+    Tall
+    Monocle
+    Scrolling
+}
+
+@derive(Copy, Eq, Show)
+pub enum Dir {
+    Left
+    Right
+    Up
+    Down
+}
+
+/// Everything a key can be bound to.
+@derive(Eq, Show)
+pub enum Action {
+    Spawn { cmd: str }
+    Close
+    Exit
+    Reload
+    Restart
+    Adjust { level: Level, change: Change }
+    Fullscreen
+    Floating
+    Focus { dir: Dir }
+    Move { dir: Dir }
+    Cycle { back: bool }
+    Promote
+    SetLayout { layout: Layout }
+    NextLayout
+    Resize { step: i32 }
+    GapStep { step: i32 }
+    GapReset
+    Workspace { n: u32 }
+    PreviousWorkspace
+    MoveToWorkspace { n: u32 }
+    NextOutput
+}
+
+pub struct Bind {
+    mods: u32
+    keysym: u32
+    action: Action
+}
+
+pub const WORKSPACES: u32 = 9
+
+/// A `monitor` line: the mode, and optionally the position, to give a connector.
+pub struct Monitor {
+    name: str
+    /// `WIDTHxHEIGHT`.
+    size: str
+    /// Refresh rate in Hz, or empty for any.
+    rate: str
+    position: str
+}
+
+pub struct Config {
+    binds: Vec<Bind>
+    startup: Vec<str>
+    gaps: i32 = 6
+    /// The space around the bar and the rounding of its corners, apart from the window gaps.
+    bar_gap: i32 = 6
+    bar_radius: i32 = 8
+    /// The command run by clicking each status icon, as `(name, command)`.
+    clicks: Vec<(str, str)>
+    border: i32 = 2
+    /// Set only to differ from the theme.
+    border_focused: Option<u32>
+    border_unfocused: Option<u32>
+    theme: Theme
+    ratio: i32 = 55
+    layout: Layout = .Bsp
+    workspace_layouts: Map<u32, Layout>
+    monitors: Vec<Monitor>
+    /// Workspace number to connector name.
+    workspace_outputs: Map<u32, str>
+    /// Windows whose app id contains one of these start floating.
+    floats: Vec<str>
+    follow_pointer: bool = true
+    /// Unset leaves each touchpad as it is.
+    natural_scroll: Option<bool>
+    tap: Option<bool>
+    bar: bool = true
+}
+
+pub struct BadLine {
+    line: u64
+    text: str
+}
+
+pub fn Config.empty() -> Config {
+    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"], natural_scroll: .None, tap: .None, clicks: [("wifi", "phlegethon --menu wifi"), ("bluetooth", "phlegethon --menu bluetooth"), ("volume", "pavucontrol"), ("battery", "phlegethon --menu power")] }
+}
+
+pub fn Config.focused_border(c: Config) -> u32 {
+    c.border_focused ?? c.theme.accent
+}
+
+pub fn Config.unfocused_border(c: Config) -> u32 {
+    c.border_unfocused ?? c.theme.surface
+}
+
+fn Config.floats_app(c: Config, app_id: str) -> bool {
+    for part in c.floats {
+        if app_id.contains(part) { return true }
+    }
+    false
+}
