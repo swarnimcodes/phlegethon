@@ -2,4 +2,5 @@ Package {
     name: "phlegethon"
     version: "0.1.0"
     entry: "phlegethon.main"
+    ffi: Ffi { symbols: ["memfd_create", "ftruncate", "pwrite", "close", "sendmsg", "memmove"] }
 }

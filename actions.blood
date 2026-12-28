@@ -72,7 +72,7 @@ fn Wm.run_on_window(mut wm: Wm, action: Action, i: u64) {
             wm.windows[i].floating = !wm.windows[i].floating
             if wm.windows[i].floating {
                 if wm.output_of(wm.windows[i].ws) is .Some(o) {
-                    let area = o.usable ?? o.area
+                    let area = wm.work_area(o)
                     wm.windows[i].float = centred(area, area.w * 3 / 5, area.h * 3 / 5)
                 }
             }

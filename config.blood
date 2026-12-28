@@ -57,6 +57,7 @@ pub struct Config {
     layout: Layout = .Bsp
     workspace_layouts: Map<u32, Layout>
     follow_pointer: bool = true
+    bar: bool = true
 }
 
 pub struct BadLine {
@@ -265,6 +266,10 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
         "focus_follows_pointer" => {
             if value != "true" && value != "false" { return false }
             c.follow_pointer = value == "true"
+        }
+        "bar" => {
+            if value != "true" && value != "false" { return false }
+            c.bar = value == "true"
         }
         _ => return false,
     }

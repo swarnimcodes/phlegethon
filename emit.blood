@@ -4,6 +4,7 @@ namespace phlegethon
 /// Window management state, which river only accepts between `manage_start` and `manage_finish`.
 fn Wm.manage(mut wm: Wm, mut out: std.bytes.Bytes) {
     wm.place()
+    wm.sync_bars(mut out)
     for i in 0..wm.windows.len() {
         let id = wm.windows[i].id
         if wm.windows[i].is_new {
@@ -137,6 +138,8 @@ fn Wm.borders(wm: Wm, id: u32, focused: bool, mut out: std.bytes.Bytes) {
 fn Wm.render(mut wm: Wm, mut out: std.bytes.Bytes) {
     let focused = wm.focused()
     for level in 0..5 {
+        // Above ordinary and floating windows, below fullscreen ones.
+        if level == 4 { wm.render_bars(mut out) }
         for i in 0..wm.windows.len() {
             if stack_level(wm.windows[i], focused) != level { continue }
             let id = wm.windows[i].id

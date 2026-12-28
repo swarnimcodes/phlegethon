@@ -1,0 +1,56 @@
+/// The few libc calls the standard library lacks: shared memory, and passing a descriptor to
+/// river over the socket. Used by `main.blood` only.
+namespace phlegethon
+
+extern service Sys {
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    fn ftruncate(fd: i32, len: i64) -> i32 = "ftruncate"
+    fn pwrite(fd: i32, buf: [u8], offset: i64) -> i64 = "pwrite"
+    fn close(fd: i32) -> i32 = "close"
+    fn sendmsg(fd: i32, @ptr msg: [u64], flags: i32) -> i64 = "sendmsg"
+    // `memmove` returns its destination, which is how to learn a buffer's address.
+    fn address(@ptr mut dst: [u64], @ptr src: [u64], n: u64) -> u64 = "memmove"
+}
+
+const MFD_CLOEXEC: u32 = 1
+const MSG_NOSIGNAL: i32 = 0x4000
+
+priv fn keep<T>(_v: T) {}
+
+/// A descriptor for `size` bytes of anonymous memory, or -1.
+fn shared_memory(size: u64) -> i32 needs { Sys } {
+    let fd = Sys.memfd_create(c"phlegethon-bar", MFD_CLOEXEC)
+    if fd >= 0 && Sys.ftruncate(fd, size.to_i64()) != 0 {
+        let _ = Sys.close(fd)
+        return -1
+    }
+    fd
+}
+
+fn address_of(mut words: Vec<u64>) -> u64 needs { Sys } {
+    let none: Vec<u64> = []
+    Sys.address(mut words.items.slice_mut(0, words.len()), none.view_of(), 0)
+}
+
+/// Sends `bytes` with `fds` attached as `SCM_RIGHTS`, answering how many bytes went.
+fn send_with_fds(sock: i32, bytes: [u8], fds: [i32]) -> i64 needs { Sys } {
+    // The kernel wants addresses, so the bytes are copied into words we can point at.
+    let data = Vec.filled<u64>((bytes.len() + 7) / 8, 0)
+    for i in 0..bytes.len() {
+        data[i / 8] |= bytes[i].to_u64() << (i % 8 * 8)
+    }
+    // cmsghdr: length, then level SOL_SOCKET and type SCM_RIGHTS, then the descriptors.
+    let length = 16 + fds.len() * 4
+    let control: Vec<u64> = [length, 0x0000000100000001]
+    for i in 0..fds.len() {
+        if i % 2 == 0 { control.push(0) }
+        control[control.len() - 1] |= fds[i].to_u32().to_u64() << (i % 2 * 32)
+    }
+    let iov: Vec<u64> = [address_of(mut data), bytes.len()]
+    // msghdr: name, namelen, iov, iovlen, control, controllen, flags.
+    let msg: Vec<u64> = [0, 0, address_of(mut iov), 1, address_of(mut control), control.len() * 8, 0]
+    defer keep(data)
+    defer keep(control)
+    defer keep(iov)
+    Sys.sendmsg(sock, msg.view_of(), MSG_NOSIGNAL)
+}

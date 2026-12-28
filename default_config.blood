@@ -12,6 +12,8 @@ layout bsp
 # workspace_layout 8 monocle
 # workspace_layout 9 scrolling
 focus_follows_pointer true
+# The built-in bar. Set to false to use another one.
+bar true
 # startup waybar
 
 # bind <modifiers>, <key>, <action>[, <argument>]

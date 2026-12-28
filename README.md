@@ -12,6 +12,7 @@ Blood's standard library.
 - Nine workspaces, one shown per output
 - Floating and fullscreen windows; move and resize with Super + left/right drag
 - Focus follows the pointer, but only when the pointer actually moves
+- A built-in bar: clickable workspaces, window title, battery and clock (`bar false` turns it off)
 - Layer shell (bars, launchers) with exclusive zones
 - Plain-text config, reloadable in place
 
@@ -69,13 +70,16 @@ Default keys (the config file is the full list):
 | `layout.blood` | tiling, as pure functions |
 | `state.blood`, `actions.blood` | the model: river's events and key actions |
 | `emit.blood` | manage and render sequences |
-| `main.blood` | the socket, globals and spawning |
+| `bar.blood`, `font.blood` | the built-in bar and its glyphs |
+| `main.blood` | the socket, globals, clock and spawning |
+| `system.blood` | libc calls for shared memory and passing it to river |
 
-Only `main.blood` does I/O, so the tests drive the window manager with synthetic events.
+Only `main.blood` and `system.blood` do I/O, so the tests drive the window manager with synthetic events.
 
 ## Not done
 
 - No IPC, window rules, animations or pinned windows
+- The bar is drawn at scale 1, shows only ASCII, and has no tray, volume or network
 - Interactive resize always drags the bottom-right corner
 - Multiple monitors are handled but have not been tested
 - Input devices and monitor modes are left to other tools

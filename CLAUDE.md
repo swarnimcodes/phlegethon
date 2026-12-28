@@ -1,0 +1,55 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+@AGENTS.md
+
+phlegethon is a window manager for the river Wayland compositor (0.4+), written in Blood 0.0.25. It speaks the Wayland wire protocol itself: no libwayland, no C shim, nothing beyond Blood's standard library, apart from the few libc calls declared in `system.blood` (each must also be listed under `ffi` in `package.blood`). `README.md` covers features, default keys and known gaps.
+
+## Commands
+
+```sh
+blood check                                   # type check
+blood test                                    # all tests
+blood test -k "bsp splits" --show-output      # tests matching a name
+blood lint                                    # once, when done
+blood build phlegethon.main -o phlegethon     # binary (gitignored)
+river -c ./phlegethon                         # full session from a TTY, or a nested window
+./phlegethon --print-config                   # dump the built-in config
+```
+
+## Architecture
+
+The core is a state machine from river's events to request bytes, with all I/O kept in `main.blood` and `system.blood`:
+
+1. `main.blood` binds the globals, then loops: flush `out`, run queued `spawns` and `reload`, receive, `next_msg`, `Wm.handle(m, mut out)`.
+2. `Wm.handle` (`state.blood`) dispatches on the object id (display, manager, window, output, seat, layer object, then key or pointer binding) and then on the opcode. Side effects are never performed here: they are left in `wm.spawns`, `wm.reload`, `wm.quit` and `wm.error`.
+3. Key bindings run `Wm.run` (`actions.blood`), which only changes the model.
+4. River's manage and render events drive `emit.blood`, which calls `Wm.place` (model to rectangles, using the pure `layout.blood`) and writes requests.
+
+Keep new code on this split so that tests can keep driving `Wm` with synthetic events (see `state_tests.blood`).
+
+### Protocol
+
+There are no generated bindings. Every request and event is a bare opcode number: its 0-based position among the `<request>` or `<event>` elements of that interface in `/usr/share/river-protocols/stable/*.xml`. Check the XML before adding or changing one.
+
+- Window management state may only be sent during a manage sequence (`Wm.manage`, which also renders before `manage_finish`). A render sequence may only send rendering state (position, visibility, borders, stacking, clip). Event handlers and actions therefore change the model and let the next sequence report it; the exceptions in `state.blood` are object creation, destruction and `manage_dirty` (in `set_config`).
+- Requests are sent only on change, tracked by `Window.sent_*`, `Seat.focus_sent` and the `enabled` flags. Set `focus_sent = RESEND` to force focus to be sent again.
+- Client object ids must have no gaps. Allocate with `Wm.new_id`, which reuses ids freed by `wl_display.delete_id`. The startup binding order in `main.blood` depends on this, and the manager is bound last because its events need the other globals.
+- Requests newer than protocol version 1 are gated on `wm.version` (the negotiated version, at most 4).
+
+### Bar
+
+`bar.blood` draws into its own canvas and queues `ShmJob`s in `wm.shm_jobs`; `present` in `main.blood` carries them out before flushing, attaching new memory descriptors to the bytes. It is off until `wm.compositor` and `wm.shm` are set, which the older tests leave at zero. Use `Wm.work_area`, not an output's area, to position windows. `font.blood` is generated data.
+
+To check it visually, run `river -c <script that execs ./phlegethon>` inside a session, then `grim` with `WAYLAND_DISPLAY` set to the nested display.
+
+### Model
+
+- `wm.windows` order is the tiling order, so moving a window means reordering it (`Wm.swap`).
+- `wm.history` is focus order, most recent last. The focused window is derived from it and the active output's workspace.
+- Each output shows one of nine workspaces. `wm.layouts` and `wm.ratios` are indexed by workspace number, with slot 0 unused.
+
+### Adding a key action or config directive
+
+An action needs the `Action` variant and `parse_action` (`config.blood`), handling in `Wm.run` or `run_on_window` (`actions.blood`), and usually a line in `default_config.blood` and the README key table. A directive goes in `Config` and `apply_line`. A key with a multi-character name must be listed in `parse_keysym`.
