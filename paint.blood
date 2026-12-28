@@ -31,7 +31,6 @@ extern service Gfx {
     fn font_options_free(options: u64) = "cairo_font_options_destroy"
 }
 
-const RGB24: i32 = 1
 const PANGO_SCALE: i32 = 1024
 const ELLIPSIZE_END: i32 = 3
 
@@ -40,12 +39,6 @@ fn set_rgb(context: u64, rgb: u32) needs { Gfx } {
     let g = ((rgb >> 8) & 0xff).to_f64() / 255.0
     let b = (rgb & 0xff).to_f64() / 255.0
     Gfx.set_color(context, r, g, b)
-}
-
-fn fill_rect(context: u64, x: i32, width: i32, height: i32, color: u32) needs { Gfx } {
-    set_rgb(context, color)
-    Gfx.rectangle(context, x.to_f64(), 0.0, width.to_f64(), height.to_f64())
-    Gfx.fill(context)
 }
 
 /// A Pango font description from a theme setting such as `Inter 11`.
@@ -82,9 +75,9 @@ fn show_at(context: u64, layout: u64, x: i32, y: i32, color: u32) needs { Gfx } 
     Gfx.layout_show(context, layout)
 }
 
-/// Draws `ops` and writes the XRGB8888 pixels into the shared memory `memory` at `offset`.
-fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, ui: str, mono: str) needs { Gfx, Sys } {
-    let surface = Gfx.surface_new(RGB24, width, height)
+/// Draws `ops` and writes the premultiplied ARGB8888 pixels into the shared memory `memory` at `offset`.
+fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, ui: str, mono: str) needs { Gfx, Shapes, Sys } {
+    let surface = Gfx.surface_new(ARGB32, width, height)
     let context = Gfx.context_new(surface)
     sharpen(context)
     let layout = Gfx.layout_new(context)
@@ -92,9 +85,19 @@ fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, ui
     Gfx.layout_set_ellipsize(layout, ELLIPSIZE_END)
     let ui_font = load_font(ui)
     let mono_font = load_font(mono)
+    // The chips are never rounder than the bar that holds them.
+    let corner: i32 = 0
     for op in ops {
         match op {
-            .Fill { x, w, color } => fill_rect(context, x, w, height, color),
+            .Panel { color, radius } => {
+                corner = radius
+                set_rgb(context, color)
+                rounded(context, 0, 0, width, height, radius)
+            }
+            .Chip { x, w, color } => {
+                set_rgb(context, color)
+                rounded(context, x + 1, 3, w - 2, height - 6, std.num.min(corner, 5))
+            }
             .Label { x, w, text, color } => {
                 let (tw, th) = set_text(layout, mono_font, text, -1)
                 show_at(context, layout, x + (w - tw) / 2, (height - th) / 2, color)
@@ -272,14 +275,39 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     Gfx.surface_free(surface)
 }
 
-/// A speaker, a microphone or a sun, drawn in a 24 pixel box at `x`, `y`.
-fn draw_symbol(context: u64, level: Level, muted: bool, x: f64, y: f64, color: u32) needs { Gfx, Images, Shapes, Strokes } {
+/// A speaker, a microphone, a sun, a bolt or a battery, drawn in a 24 pixel box at `x`, `y`.
+fn draw_symbol(context: u64, level: Level, percent: u32, muted: bool, x: f64, y: f64, color: u32) needs { Gfx, Images, Shapes, Strokes } {
     Images.save(context)
     Images.translate(context, x, y)
     set_rgba(context, color, 1.0)
     Strokes.width(context, 2.0)
     Strokes.cap(context, 1)
     match level {
+        .Charging => {
+            Shapes.new_path(context)
+            Gfx.move_to(context, 14.0, 2.0)
+            Strokes.line_to(context, 5.0, 13.5)
+            Strokes.line_to(context, 11.0, 13.5)
+            Strokes.line_to(context, 10.0, 22.0)
+            Strokes.line_to(context, 19.0, 10.5)
+            Strokes.line_to(context, 13.0, 10.5)
+            Shapes.close_path(context)
+            Gfx.fill(context)
+        }
+        .Unplugged => {
+            // A battery, filled as far as it is charged.
+            Shapes.new_path(context)
+            Gfx.move_to(context, 3.0, 7.0)
+            Strokes.line_to(context, 18.0, 7.0)
+            Strokes.line_to(context, 18.0, 17.0)
+            Strokes.line_to(context, 3.0, 17.0)
+            Shapes.close_path(context)
+            Strokes.stroke(context)
+            Gfx.rectangle(context, 20.0, 10.0, 2.0, 4.0)
+            Gfx.fill(context)
+            Gfx.rectangle(context, 5.0, 9.0, 11.0 * std.num.min(percent, 100).to_u64().to_f64() / 100.0, 6.0)
+            Gfx.fill(context)
+        }
         .Volume => {
             Shapes.new_path(context)
             Gfx.move_to(context, 3.0, 9.0)
@@ -344,21 +372,30 @@ fn paint_osd(memory: i32, offset: u64, level: Level, reading: Reading, alpha: f6
 
     let muted = reading.muted
     let strong = if muted { theme.muted } else { theme.text }
-    draw_symbol(context, level, muted, 20.0, 14.0, strong)
+    let power = level == .Charging || level == .Unplugged
+    let ink = if level == .Charging { theme.accent } else { strong }
+    draw_symbol(context, level, reading.percent, muted, 20.0, 14.0, ink)
     let track_x = 58
-    let track_w = OSD_W - track_x - 62
-    set_rgba(context, theme.surface, 1.0)
-    rounded(context, track_x, OSD_H / 2 - 4, track_w, 8, 4)
-    let filled = std.num.min(reading.percent, 100).to_i32() * track_w / 100
-    if filled > 0 {
-        set_rgba(context, if muted { theme.muted } else { theme.accent }, 1.0)
-        rounded(context, track_x, OSD_H / 2 - 4, std.num.max(filled, 8), 8, 4)
-    }
-
     let layout = Gfx.layout_new(context)
     let font = load_font(resized(theme.font, 2))
-    let (w, h) = set_text(layout, font, "${reading.percent}", -1)
+    let number = if power { "${reading.percent}%" } else { "${reading.percent}" }
+    let (w, h) = set_text(layout, font, number, -1)
     show_at(context, layout, OSD_W - 20 - w, (OSD_H - h) / 2, strong >> 8)
+    if power {
+        // Words say it more clearly than a track would.
+        let words = if level == .Charging { "Charging" } else { "On battery" }
+        let (_, wh) = set_text(layout, font, words, -1)
+        show_at(context, layout, track_x, (OSD_H - wh) / 2, strong >> 8)
+    } else {
+        let track_w = OSD_W - track_x - 62
+        set_rgba(context, theme.surface, 1.0)
+        rounded(context, track_x, OSD_H / 2 - 4, track_w, 8, 4)
+        let filled = std.num.min(reading.percent, 100).to_i32() * track_w / 100
+        if filled > 0 {
+            set_rgba(context, if muted { theme.muted } else { theme.accent }, 1.0)
+            rounded(context, track_x, OSD_H / 2 - 4, std.num.max(filled, 8), 8, 4)
+        }
+    }
     Shapes.pop_group(context)
     Shapes.paint_alpha(context, alpha)
 

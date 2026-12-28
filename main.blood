@@ -176,6 +176,29 @@ fn restart(program: str) needs { std.sys.Process, std.sys.Stdio } {
     spawn("sleep 0.2; exec '$quoted' --restarted")
 }
 
+/// Whether mains power is connected, or nothing on a machine that has no charger to report.
+fn plugged_in() -> Option<bool> needs { std.sys.Fs } {
+    let dir = "/sys/class/power_supply"
+    let supplies = std.sys.Fs.list(dir) ?? []
+    let found: Option<bool> = .None
+    for e in supplies {
+        let name = e.name.clone()
+        let kind = std.sys.Fs.read_text("$dir/$name/type") ?? ""
+        if kind.trim() != "Mains" { continue }
+        let online = std.sys.Fs.read_text("$dir/$name/online") ?? ""
+        found = .Some((found ?? false) || online.trim() == "1")
+    }
+    found
+}
+
+fn battery_percent() -> u32 needs { std.sys.Fs } {
+    for name in ["BAT0", "BAT1"] {
+        let charge = std.sys.Fs.read_text("/sys/class/power_supply/$name/capacity") ?? ""
+        if (try std.num.parse_u64(charge.trim())).ok() is .Some(n) { return std.num.min(n, 100).to_u32() }
+    }
+    0
+}
+
 /// Battery charge and local time, for the right end of the bar.
 fn status_text() -> str needs { std.sys.Clock, std.sys.Fs } {
     let text = ""
@@ -314,10 +337,18 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
     // Checked once a second: a changed theme file, and the launcher asking for a reload.
     let look: u64 = 0
     let theme_seen = theme_text()
+    let power_seen = plugged_in()
     let reload_request = runtime_path("reload")
     loop {
         if std.sys.Clock.now() >= look {
             look = std.sys.Clock.now() + WATCH_EVERY
+            let power = plugged_in()
+            if power_change(power_seen, power) is .Some(level) {
+                wm.show_level(level, Reading { percent: battery_percent(), muted: false }, std.sys.Clock.now(), mut out)
+                // The bar shows the charge too, so bring it up to date.
+                due = 0
+            }
+            power_seen = power
             let now = theme_text()
             if now != theme_seen {
                 theme_seen = now.clone()

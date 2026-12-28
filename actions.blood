@@ -139,6 +139,9 @@ pub fn Wm.run(mut wm: Wm, bind: u64) {
             .Scrolling => .Bsp,
         },
         .Resize { step } => wm.ratios[ws] = std.num.clamp(wm.ratios[ws] + step, 10, 90),
+        // Kept as a difference from the config, and never pushed past what the config could say.
+        .GapStep { step } => wm.gap_offset = std.num.clamp(wm.window_gap() + step, 0, 200) - wm.config.gaps,
+        .GapReset => wm.gap_offset = 0,
         .Workspace { n } => wm.view(n),
         .PreviousWorkspace => if wm.previous != 0 { wm.view(wm.previous) },
         .NextOutput => {

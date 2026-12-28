@@ -9,9 +9,9 @@ test "levels are read from the tools' output" {
 }
 
 test "the popup fades in, holds and goes" {
-    assert osd_alpha(0) == Option<f64>.Some(0.0)
-    assert osd_alpha(500_000_000) == Option<f64>.Some(1.0)
-    assert osd_alpha(5_000_000_000).is_none()
+    assert osd_alpha(0, hold_for(.Volume)) == Option<f64>.Some(0.0)
+    assert osd_alpha(500_000_000, hold_for(.Volume)) == Option<f64>.Some(1.0)
+    assert osd_alpha(5_000_000_000, hold_for(.Volume)).is_none()
 }
 
 test "the popup appears once positioned and is removed after its time" {
@@ -25,4 +25,12 @@ test "the popup appears once positioned and is removed after its time" {
     assert wm.animate_osd(1_200_000_000, mut out).is_some()
     assert wm.animate_osd(9_000_000_000, mut out).is_none()
     assert wm.osd.is_none()
+}
+
+test "the charger is announced only when it changes" {
+    assert power_change(.None, .Some(true)).is_none()
+    assert power_change(.Some(true), .Some(true)).is_none()
+    assert power_change(.Some(false), .Some(true)) == Option<Level>.Some(.Charging)
+    assert power_change(.Some(true), .Some(false)) == Option<Level>.Some(.Unplugged)
+    assert osd_alpha(2_000_000_000, hold_for(.Charging)) == Option<f64>.Some(1.0)
 }

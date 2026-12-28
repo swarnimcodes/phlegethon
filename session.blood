@@ -30,6 +30,7 @@ pub struct Session {
     active: str = ""
     current: u32 = 0
     previous: u32 = 0
+    gap_offset: i32 = 0
     /// Whether the windows have been put back. True when there is nothing to restore.
     restored: bool = true
 }
@@ -91,6 +92,8 @@ pub fn parse_session(src: str) -> Session {
             s.history.push(rest(p, 1))
         } else if kind == "active" {
             s.active = p[1].clone()
+        } else if kind == "gap" {
+            s.gap_offset = std.num.clamp(number(p[1]), -200, 200)
         } else if kind == "current" {
             s.current = parse_workspace(p[1]) ?? 0
         } else if kind == "previous" {
@@ -128,7 +131,7 @@ pub fn Wm.snapshot(wm: Wm) -> Option<str> {
             if !wm.windows[i].identifier.is_empty() { s.push("focus ${wm.windows[i].identifier}\n") }
         }
     }
-    s.push("current ${wm.current}\nprevious ${wm.previous}\n")
+    s.push("current ${wm.current}\nprevious ${wm.previous}\ngap ${wm.gap_offset}\n")
     .Some(s)
 }
 
@@ -168,6 +171,7 @@ fn Wm.resume_windows(mut wm: Wm) {
         wm.history.retain { x => x != id }
         wm.history.push(id)
     }
+    wm.gap_offset = wm.resume.gap_offset
     for w in wm.resume.workspaces.clone() {
         wm.layouts[w.ws.to_u64()] = w.layout
         wm.ratios[w.ws.to_u64()] = w.ratio

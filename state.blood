@@ -122,6 +122,8 @@ pub struct Wm {
     bars: Vec<Bar>
     shm_jobs: Vec<ShmJob>
     status: str = ""
+    /// What the gap keys have added to the configured window gap.
+    gap_offset: i32 = 0
     /// Level changes asked for by keys, and the popup showing the last one.
     levels: Vec<(Level, Change)>
     osd: Option<Osd>
@@ -253,6 +255,11 @@ fn centred(area: Rect, w: i32, h: i32) -> Rect {
     Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
 }
 
+/// The gap between windows now: the configured one, adjusted by the gap keys.
+pub fn Wm.window_gap(wm: Wm) -> i32 {
+    std.num.clamp(wm.config.gaps + wm.gap_offset, 0, 200)
+}
+
 /// Computes every window's rectangle and visibility.
 pub fn Wm.place(mut wm: Wm) {
     for w in mut wm.windows {
@@ -276,7 +283,7 @@ pub fn Wm.place(mut wm: Wm) {
                 }
             }
         }
-        let rects = arrange(layout, area, tiled.len(), current, wm.ratios[ws], wm.config.gaps)
+        let rects = arrange(layout, area, tiled.len(), current, wm.ratios[ws], wm.window_gap())
         for k in 0..tiled.len() {
             let i = tiled[k]
             wm.windows[i].rect = rects[k].inset(border)

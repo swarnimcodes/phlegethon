@@ -3,6 +3,8 @@ namespace phlegethon
 /// The fixture from `state_tests.blood`, with the globals the bar needs.
 fn with_bar(mut out: std.bytes.Bytes) -> Wm fails { BadLine } {
     let wm = two_windows(mut out)?
+    // These tests are about a flush bar; `gap_tests.blood` covers spacing.
+    wm.config.bar_gap = 0
     wm.compositor = 12
     wm.shm = 13
     out.clear()
@@ -68,4 +70,14 @@ test "a large font makes a taller bar" {
     wm.handle(event(MANAGER, 2, []), mut out)
     assert wm.bars[0].height == 42
     assert wm.windows[0].rect.y == 42
+}
+
+test "the bar floats inside the gaps" {
+    let out = std.bytes.Bytes.new()
+    let wm = with_bar(mut out)?
+    wm.config.bar_gap = 10
+    wm.handle(event(MANAGER, 2, []), mut out)
+    assert wm.bar_rect(wm.outputs[0].area) == Rect { x: 10, y: 10, w: 980, h: BAR_H }
+    assert wm.bars[0].width == 980
+    assert wm.work_area(wm.outputs[0]).y == BAR_H + 10
 }

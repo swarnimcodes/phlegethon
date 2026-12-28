@@ -35,6 +35,8 @@ pub enum Action {
     SetLayout { layout: Layout }
     NextLayout
     Resize { step: i32 }
+    GapStep { step: i32 }
+    GapReset
     Workspace { n: u32 }
     PreviousWorkspace
     MoveToWorkspace { n: u32 }
@@ -63,6 +65,9 @@ pub struct Config {
     binds: Vec<Bind>
     startup: Vec<str>
     gaps: i32 = 6
+    /// The space around the bar and the rounding of its corners, apart from the window gaps.
+    bar_gap: i32 = 6
+    bar_radius: i32 = 8
     border: i32 = 2
     /// Set only to differ from the theme.
     border_focused: Option<u32>
@@ -160,6 +165,8 @@ pub fn parse_keysym(s: str) -> Option<u32> {
         "space" => .Some(0x20),
         "comma" => .Some(0x2c),
         "period" => .Some(0x2e),
+        "minus" => .Some(0x2d),
+        "equal" => .Some(0x3d),
         "Return" => .Some(0xff0d),
         "Tab" => .Some(0xff09),
         "Escape" => .Some(0xff1b),
@@ -229,6 +236,9 @@ fn parse_action(name: str, arg: str) -> Option<Action> {
         "nextLayout" => .Some(.NextLayout),
         "grow" => .Some(.Resize { step: 5 }),
         "shrink" => .Some(.Resize { step: -5 }),
+        "gapGrow" => .Some(.GapStep { step: 2 }),
+        "gapShrink" => .Some(.GapStep { step: -2 }),
+        "gapReset" => .Some(.GapReset),
         "previousWorkspace" => .Some(.PreviousWorkspace),
         "workspace" => parse_workspace(arg).map { move n => Action.Workspace { n } },
         "moveToWorkspace" => parse_workspace(arg).map { move n => Action.MoveToWorkspace { n } },
@@ -340,6 +350,14 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
             c.binds.push(b)
         }
         "startup" => c.startup.push(value.clone()),
+        "bar_gap" => {
+            let .Some(n) = parse_small(value, 200) else { return false }
+            c.bar_gap = n
+        }
+        "bar_radius" => {
+            let .Some(n) = parse_small(value, 100) else { return false }
+            c.bar_radius = n
+        }
         "gaps" => {
             let .Some(n) = parse_small(value, 200) else { return false }
             c.gaps = n

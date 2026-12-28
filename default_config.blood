@@ -3,6 +3,7 @@ namespace phlegethon
 /// Used when there is no config file. `phlegethon --print-config` writes it out.
 pub fn default_config() -> str {
     r#"# phlegethon config: one directive per line.
+# Space around and between windows.
 gaps 6
 border_width 2
 # Colours come from the `theme` file beside this one. These override it for borders.
@@ -17,6 +18,9 @@ focus_follows_pointer true
 # touchpad_natural_scroll true
 # The built-in bar. Set to false to use another one.
 bar true
+# The bar's own spacing and corner rounding; 0 makes it flush or square.
+bar_gap 6
+bar_radius 8
 # startup waybar
 # Float windows whose app id contains this. Password prompts (polkit) always do.
 # float pavucontrol
@@ -67,6 +71,10 @@ bind super, m, layout, monocle
 bind super, s, layout, scrolling
 bind super, comma, shrink
 bind super, period, grow
+# Window gaps; reset returns to the `gaps` setting.
+bind super, equal, gapGrow
+bind super, minus, gapShrink
+bind super+shift, equal, gapReset
 bind super, o, nextOutput
 
 bind super, 1, workspace, 1

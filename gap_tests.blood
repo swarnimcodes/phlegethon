@@ -1,0 +1,132 @@
+/// Gaps at their limits: `gaps` accepts 0 to 200.
+namespace phlegethon
+
+/// What is wrong with the arrangements of one to `most` windows in `area`, if anything.
+fn gap_faults(area: Rect, most: u64, gap: i32) -> Vec<str> {
+    let faults: Vec<str> = []
+    for layout in [Layout.Bsp, .Tall, .Monocle, .Scrolling] {
+        for n in 1..=most {
+            let rects = arrange(layout, area, n, 0, 55, gap)
+            let tiles = layout == .Bsp || layout == .Tall
+            for i in 0..rects.len() {
+                let r = rects[i]
+                let inside = r.y >= area.y && r.y + r.h <= area.y + area.h && (layout == .Scrolling || (r.x >= area.x && r.x + r.w <= area.x + area.w))
+                // Room for a border on each side and something to see.
+                let usable = r.w >= 20 && r.h >= 20
+                let clear = true
+                if tiles {
+                    for j in 0..i {
+                        if r.overlaps(rects[j]) { clear = false }
+                    }
+                }
+                if !inside || !usable || !clear { faults.push("$layout n=$n #$i ${r.x},${r.y} ${r.w}x${r.h}") }
+            }
+        }
+    }
+    faults
+}
+
+fn assert_no_faults(area: Rect, most: u64) {
+    for gap in [0i32, 1, 6, 50, 100, 200] {
+        let faults = gap_faults(area, most, gap)
+        let found = if faults.is_empty() { "" } else { "gap $gap: ${faults.len()} faults, first ${faults[0]}" }
+        assert found == ""
+    }
+}
+
+test "windows stay usable at every gap on a laptop screen" {
+    assert_no_faults(Rect { x: 0, y: 30, w: 1920, h: 1170 }, 8)
+}
+
+test "windows stay usable at every gap on a small screen" {
+    assert_no_faults(Rect { x: 0, y: 0, w: 800, h: 480 }, 6)
+}
+
+test "a modest gap is used exactly as configured" {
+    let rects = arrange(.Tall, Rect { x: 0, y: 0, w: 1000, h: 600 }, 2, 0, 50, 10)
+    assert rects[0] == Rect { x: 10, y: 10, w: 485, h: 580 }
+    assert rects[1].x == 505
+}
+
+test "the bar and work area survive the largest gap on a narrow output" {
+    let out = std.bytes.Bytes.new()
+    let wm = with_bar(mut out)?
+    wm.config.bar_gap = 200
+    for (w, h) in [(1000i32, 600i32), (300, 200), (50, 50)] {
+        let area = Rect { x: 0, y: 0, w, h }
+        let bar = wm.bar_rect(area)
+        assert bar.w > 0 && bar.x >= 0 && bar.x + bar.w <= w
+        let work = wm.work_area(Output { area, usable: .None, ..wm.outputs[0] })
+        assert work.h >= 1 && work.y + work.h <= std.num.max(h, work.y + 1)
+    }
+}
+
+test "changing the gap while running moves and resizes the bar" {
+    let out = std.bytes.Bytes.new()
+    let wm = with_bar(mut out)?
+    for gap in [200i32, 0, 6, 200, 0] {
+        wm.config.bar_gap = gap
+        wm.handle(event(MANAGER, 2, []), mut out)
+        assert wm.bars.len() == 1
+        assert wm.bars[0].x == std.num.min(gap, 150)
+        assert wm.bars[0].width == 1000 - 2 * wm.bars[0].x
+    }
+}
+
+test "a modest gap stays when there are many windows or a lopsided split" {
+    let area = Rect { x: 0, y: 0, w: 1920, h: 1170 }
+    for (layout, n, percent) in [(Layout.Bsp, 12u64, 55i32), (.Tall, 16, 55), (.Tall, 2, 90), (.Bsp, 3, 10)] {
+        let rects = arrange(layout, area, n, 0, percent, 6)
+        assert rects[0].x == 6 && rects[0].y == 6
+    }
+}
+
+test "every split ratio and gap keeps windows on screen" {
+    let area = Rect { x: 0, y: 30, w: 1920, h: 1170 }
+    for percent in [10i32, 55, 90] {
+        for gap in [0i32, 6, 200] {
+            for layout in [Layout.Bsp, .Tall] {
+                for r in arrange(layout, area, 5, 0, percent, gap) {
+                    assert r.w >= 1 && r.h >= 1 && r.x >= 0 && r.x + r.w <= 1920 && r.y >= 30 && r.y + r.h <= 1200
+                }
+            }
+        }
+    }
+}
+
+test "the bar keeps its own gap and corners whatever the windows use" {
+    let out = std.bytes.Bytes.new()
+    let wm = with_bar(mut out)?
+    wm.set_config(parse_config("gaps 200\nbar_gap 4\nbar_radius 0")?, mut out)
+    wm.shm_jobs = []
+    wm.handle(event(MANAGER, 2, []), mut out)
+    assert wm.bars[0].x == 4 && wm.bars[0].width == 992
+    let radius = match wm.shm_jobs[wm.shm_jobs.len() - 1] {
+        .Paint { ops, .. } => match ops[0] {
+            .Panel { radius, .. } => radius,
+            _ => -1,
+        },
+        _ => -1,
+    }
+    assert radius == 0
+}
+
+test "the gap keys adjust within limits, reset, and survive a restart" {
+    let out = std.bytes.Bytes.new()
+    let wm = with_bar(mut out)?
+    // Bindings 0, 1 and 2: wider, narrower, back to the config.
+    wm.config = parse_config("gaps 6\nbind super, equal, gapGrow\nbind super, minus, gapShrink\nbind super+shift, equal, gapReset")?
+    wm.run(0)
+    assert wm.window_gap() == 8
+    for _ in 0..10 {
+        wm.run(1)
+    }
+    assert wm.window_gap() == 0
+    // Extra presses at the limit are not stored up.
+    wm.run(0)
+    assert wm.window_gap() == 2
+    let saved = wm.snapshot() ?? ""
+    assert parse_session(saved).gap_offset == -4
+    wm.run(2)
+    assert wm.window_gap() == 6
+}

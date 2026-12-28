@@ -7,13 +7,17 @@ pub const BAR_H: i32 = 24
 /// Width of one clickable workspace number.
 const CELL_W: i32 = 24
 const PAD: i32 = 10
-/// `wl_shm` format XRGB8888.
-const XRGB: u32 = 1
+/// Space between the bar's edge and the first workspace.
+pub const BAR_INSET: i32 = 4
+/// `wl_shm` format ARGB8888, so the corners can be see-through.
+const ARGB: u32 = 0
 
 /// What to draw in a bar. Colours are `0xRRGGBB`.
 pub enum DrawOp {
-    /// A full-height block.
-    Fill { x: i32, w: i32, color: u32 }
+    /// The rounded bar itself.
+    Panel { color: u32, radius: i32 }
+    /// A rounded block inset from the top and bottom, behind a workspace number.
+    Chip { x: i32, w: i32, color: u32 }
     /// Text centred in the `w` pixels from `x`.
     Label { x: i32, w: i32, text: str, color: u32 }
     /// `status` against the right edge, and `title` in what is left after `x`.
@@ -63,12 +67,24 @@ pub fn Wm.bar_on(wm: Wm) -> bool {
     wm.config.bar && wm.compositor != 0 && wm.shm != 0
 }
 
+/// The space around the bar: `bar_gap`, up to a quarter of a small output.
+fn Wm.bar_gap(wm: Wm, area: Rect) -> i32 {
+    std.num.min(wm.config.bar_gap, std.num.min(area.w, area.h) / 4)
+}
+
+/// Where the bar goes on an output whose usable area is `area`: floating inside its own gap.
+fn Wm.bar_rect(wm: Wm, area: Rect) -> Rect {
+    let gap = wm.bar_gap(area)
+    Rect { x: area.x + gap, y: area.y + gap, w: std.num.max(area.w - 2 * gap, 0), h: wm.bar_height() }
+}
+
 /// The part of output `o` that windows may use.
 pub fn Wm.work_area(wm: Wm, o: Output) -> Rect {
     let area = o.usable ?? o.area
     if !wm.bar_on() { return area }
-    let height = wm.bar_height()
-    Rect { y: area.y + height, h: std.num.max(area.h - height, 1), ..area }
+    // The layout leaves the window gap below the bar.
+    let taken = wm.bar_height() + wm.bar_gap(area)
+    Rect { y: area.y + taken, h: std.num.max(area.h - taken, 1), ..area }
 }
 
 fn Wm.create_bar(mut wm: Wm, output: u32, width: i32, mut out: std.bytes.Bytes) {
@@ -93,7 +109,7 @@ fn Wm.create_bar(mut wm: Wm, output: u32, width: i32, mut out: std.bytes.Bytes) 
         put_i32(mut out, width)
         put_i32(mut out, height)
         put_i32(mut out, width * 4)
-        put_u32(mut out, XRGB)
+        put_u32(mut out, ARGB)
         end_msg(mut out, at)
     }
     wm.bars.push(Bar { output, surface, shell, node, pool, front, back, width, height, cells: [] })
@@ -111,12 +127,12 @@ fn Wm.destroy_bar(mut wm: Wm, i: u64, mut out: std.bytes.Bytes) {
     wm.bars.retain { b => b.output != gone }
 }
 
-/// Makes the bars match the outputs: one each, as wide as the output's usable area.
+/// Makes the bars match the outputs: one each, as wide as the output's usable area less the gaps.
 fn Wm.sync_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
     let i: u64 = 0
     while i < wm.bars.len() {
         let keep = wm.bar_on() && (if wm.output_index(wm.bars[i].output) is .Some(o) {
-            (wm.outputs[o].usable ?? wm.outputs[o].area).w == wm.bars[i].width && wm.bars[i].height == wm.bar_height()
+            wm.bar_rect(wm.outputs[o].usable ?? wm.outputs[o].area).w == wm.bars[i].width && wm.bars[i].height == wm.bar_height()
         } else {
             false
         })
@@ -124,7 +140,7 @@ fn Wm.sync_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
     }
     if !wm.bar_on() { return }
     for o in wm.outputs.clone() {
-        let width = (o.usable ?? o.area).w
+        let width = wm.bar_rect(o.usable ?? o.area).w
         let have = false
         for b in wm.bars {
             if b.output == o.id { have = true }
@@ -156,10 +172,10 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
     for i in 0..wm.bars.len() {
         let .Some(at) = wm.output_index(wm.bars[i].output) else { continue }
         let o = wm.outputs[at]
-        let area = o.usable ?? o.area
-        wm.bars[i].x = area.x
-        wm.bars[i].y = area.y
-        send2i(mut out, wm.bars[i].node, 1, area.x, area.y)
+        let place = wm.bar_rect(o.usable ?? o.area)
+        wm.bars[i].x = place.x
+        wm.bars[i].y = place.y
+        send2i(mut out, wm.bars[i].node, 1, place.x, place.y)
         send0(mut out, wm.bars[i].node, 2)
 
         let cells = wm.bar_cells(o.id)
@@ -176,7 +192,7 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
         } else {
             ""
         }
-        // The bar is opaque, so alpha is dropped.
+        // The bar is solid, so the colours' alpha is dropped.
         let theme = wm.config.theme.clone()
         let accent = theme.accent >> 8
         let other = theme.surface >> 8
@@ -184,15 +200,17 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
         let muted = theme.muted >> 8
         let active = wm.active == o.id
         let width = wm.bars[i].width
-        let key = "$width ${o.ws} $active $theme ${cells.len()} "
+        // No rounder than a half circle at each end.
+        let radius = std.num.min(wm.config.bar_radius, bar_height / 2)
+        let key = "$radius $width ${o.ws} $active $theme ${cells.len()} "
         for k in 0..cells.len() {
             key.push("${cells[k]}:${visible[k]},")
         }
         key.push("${wm.status}\n$title")
         if key == wm.bars[i].shown { continue }
 
-        let ops: Vec<DrawOp> = [.Fill { x: 0, w: width, color: theme.background >> 8 }]
-        let x: i32 = 0
+        let ops: Vec<DrawOp> = [.Panel { color: theme.background >> 8, radius }]
+        let x: i32 = BAR_INSET
         for k in 0..cells.len() {
             let ws = cells[k]
             let ink = if ws == o.ws && active {
@@ -203,9 +221,9 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
                 muted
             }
             if ws == o.ws {
-                ops.push(.Fill { x, w: CELL_W, color: if active { accent } else { other } })
+                ops.push(.Chip { x, w: CELL_W, color: if active { accent } else { other } })
             } else if visible[k] {
-                ops.push(.Fill { x, w: CELL_W, color: other })
+                ops.push(.Chip { x, w: CELL_W, color: other })
             }
             ops.push(.Label { x, w: CELL_W, text: "$ws", color: ink })
             x += CELL_W
@@ -244,8 +262,8 @@ fn Wm.click_bars(mut wm: Wm) {
         for i in 0..wm.bars.len() {
             if wm.bars[i].shell != clicked { continue }
             let local = wm.seats[s].x - wm.bars[i].x
-            if local < 0 { continue }
-            let k = (local / CELL_W).to_u32().to_u64()
+            if local < BAR_INSET { continue }
+            let k = ((local - BAR_INSET) / CELL_W).to_u32().to_u64()
             if k >= wm.bars[i].cells.len() { continue }
             let ws = wm.bars[i].cells[k]
             wm.active = wm.bars[i].output

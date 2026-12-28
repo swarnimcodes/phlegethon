@@ -18,6 +18,7 @@ beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon fo
 - Layer shell (bars, launchers) with exclusive zones
 - Plain-text config, reloadable in place
 - Volume and brightness keys with an on-screen level popup (through `wpctl` and `brightnessctl`)
+- A popup when the charger is plugged in or out
 - Touchpad scroll direction
 - Restarts in place: windows, layouts and workspaces stay as they were
 
@@ -64,6 +65,9 @@ workspace_output 1-4 eDP-1
 workspace_output 5-9 HDMI-A-1
 ```
 
+`gaps` spaces the windows. The bar has its own `bar_gap` and `bar_radius`, so changing one leaves
+the other alone. River draws window borders square.
+
 While a monitor is unplugged its workspaces are available on the others, and they return to it
 when it is plugged in again. Once the config names any monitor, the bar on an unlisted one says
 so and gives its name.
@@ -95,6 +99,8 @@ Default keys (the config file is the full list):
 | Super+F / Super+V | fullscreen / float |
 | Super+Space, or Super+T B M S | cycle layout, or pick one |
 | Super+, / Super+. | shrink / grow the split |
+| Super+- / Super+= | narrower / wider window gaps |
+| Super+Shift+= | configured window gaps again |
 | Super+1..9 | workspace (add Shift to send the window) |
 | Super+O | next output |
 | Super+Shift+R / Super+Ctrl+R | reload config / restart |

@@ -71,8 +71,29 @@ fn scrolling(area: Rect, n: u64, focus: u64, percent: i32, gap: i32, mut out: Ve
     }
 }
 
-/// One rectangle per tiled window, borders included, in window order.
+/// A gap is narrowed rather than squeeze a window below this, or below half the size it would
+/// have with no gap at all, whichever is smaller.
+const MIN_TILE: i32 = 80
+
+/// One rectangle per tiled window, borders included, in window order. `gap` is used as given
+/// unless the windows would not fit, and then the widest gap that does fit is used.
 pub fn arrange(layout: Layout, area: Rect, n: u64, focus: u64, percent: i32, gap: i32) -> Vec<Rect> {
+    let bare = arrange_with(layout, area, n, focus, percent, 0)
+    let used = gap
+    loop {
+        let out = arrange_with(layout, area, n, focus, percent, used)
+        let fits = true
+        for i in 0..out.len() {
+            let need_w = std.num.max(std.num.min(MIN_TILE, bare[i].w / 2), 1)
+            let need_h = std.num.max(std.num.min(MIN_TILE, bare[i].h / 2), 1)
+            if out[i].w < need_w || out[i].h < need_h { fits = false }
+        }
+        if fits || used <= 0 { return out }
+        used = used * 7 / 8
+    }
+}
+
+fn arrange_with(layout: Layout, area: Rect, n: u64, focus: u64, percent: i32, gap: i32) -> Vec<Rect> {
     let out: Vec<Rect> = []
     if n == 0 { return out }
     let inner = area.inset(gap)
