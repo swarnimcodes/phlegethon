@@ -157,3 +157,7 @@ Only `main.blood` and `system.blood` do I/O, so the tests drive the window manag
 - Multiple monitors have only been tested in a nested river, not on real hardware
 - No setup screen for a new monitor; edit the config
 - The only input settings are touchpad scroll direction and tap to click
+
+## License
+
+MIT. See [LICENSE](LICENSE).
