@@ -405,6 +405,10 @@ fn launch(fd: std.os.Fd) needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys
                 }
             },
             .Complete(_) => {}
+            .Copy(text) => {
+                let quoted = shell_quote(text)
+                spawn("setsid wl-copy -- $quoted")
+            }
         }
     }
 }

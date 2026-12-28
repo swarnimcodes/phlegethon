@@ -1,0 +1,235 @@
+/// The launcher's calculator: arithmetic typed straight into the search box. No I/O.
+namespace phlegethon
+
+pub struct CalcError {
+    why: str
+}
+
+/// An intermediate result. A percentage remembers that it was one, so `200 + 10%` can mean
+/// ten percent of 200.
+@derive(Copy)
+struct Value {
+    n: f64
+    percent: bool = false
+}
+
+struct Sum {
+    text: str
+    at: u64 = 0
+    /// Whether anything was actually calculated, rather than a lone number or constant read.
+    worked: bool = false
+    /// How deeply brackets and signs are nested.
+    depth: u32 = 0
+}
+
+/// A calculation's answer.
+@derive(Copy)
+pub struct Answer {
+    value: f64
+    /// False for a lone number or constant, which is not worth showing unasked.
+    worked: bool
+}
+
+pub fn calculate(text: str) -> Answer fails { CalcError } {
+    let s = Sum { text: text.clone() }
+    let v = s.sum()?
+    s.skip()
+    if s.at < s.text.len() { fail CalcError { why: "Cannot read this calculation" } }
+    if !std.f64.is_finite(v.n) { fail CalcError { why: "No answer: divided by zero, or too large" } }
+    Answer { value: v.n, worked: s.worked }
+}
+
+fn Sum.peek(s: Sum) -> u8 {
+    if s.at < s.text.len() { s.text.byte(s.at) } else { 0 }
+}
+
+fn Sum.skip(mut s: Sum) {
+    while s.peek() == ' ' { s.at += 1 }
+}
+
+/// Takes `c` if it comes next.
+fn Sum.eat(mut s: Sum, c: u8) -> bool {
+    s.skip()
+    if s.peek() != c { return false }
+    s.at += 1
+    true
+}
+
+/// The letters next in the input, without taking them.
+fn Sum.word(mut s: Sum) -> str {
+    s.skip()
+    let (a, z): (u8, u8) = ('a', 'z')
+    let end = s.at
+    while end < s.text.len() && s.text.byte(end) >= a && s.text.byte(end) <= z {
+        end += 1
+    }
+    let found: str = s.text[s.at..end]
+    found.clone()
+}
+
+/// Terms joined by `+` and `-`.
+fn Sum.sum(mut s: Sum) -> Value fails { CalcError } {
+    let total = s.term()?
+    loop {
+        let sign: f64 = if s.eat('+') { 1.0 } else if s.eat('-') { -1.0 } else { break }
+        let next = s.term()?
+        total = if next.percent && !total.percent {
+            Value { n: total.n * (1.0 + sign * next.n) }
+        } else {
+            Value { n: total.n + sign * next.n, percent: total.percent && next.percent }
+        }
+        s.worked = true
+    }
+    total
+}
+
+/// Factors joined by `*`, `x`, `of` and `/`.
+fn Sum.term(mut s: Sum) -> Value fails { CalcError } {
+    let product = s.signed()?
+    loop {
+        let word = s.word()
+        if s.eat('*') {
+            product = Value { n: product.n * s.signed()?.n }
+        } else if s.eat('/') {
+            product = Value { n: product.n / s.signed()?.n }
+        } else if word == "x" || word == "of" {
+            s.at += word.len()
+            product = Value { n: product.n * s.signed()?.n }
+        } else {
+            break
+        }
+        s.worked = true
+    }
+    product
+}
+
+/// A leading minus binds less tightly than `^`, so `-2^2` is -4.
+fn Sum.signed(mut s: Sum) -> Value fails { CalcError } {
+    s.depth += 1
+    if s.depth > 64 { fail CalcError { why: "Too deeply nested" } }
+    let v = if s.eat('-') {
+        let inner = s.signed()?
+        Value { n: -inner.n, ..inner }
+    } else {
+        s.power()?
+    }
+    s.depth -= 1
+    v
+}
+
+fn Sum.power(mut s: Sum) -> Value fails { CalcError } {
+    let base = s.operand()?
+    if s.eat('%') {
+        s.worked = true
+        base = Value { n: base.n / 100.0, percent: true }
+    }
+    if s.eat('^') {
+        let to = s.signed()?
+        s.worked = true
+        return Value { n: std.f64.pow(base.n, to.n) }
+    }
+    base
+}
+
+/// A number, a bracketed sum, a constant or a function of a bracketed sum.
+fn Sum.operand(mut s: Sum) -> Value fails { CalcError } {
+    if s.eat('(') {
+        let inner = s.sum()?
+        if !s.eat(')') { fail CalcError { why: "A bracket is not closed" } }
+        return Value { n: inner.n }
+    }
+    let word = s.word()
+    if word.is_empty() { return Value { n: s.number()? } }
+    s.at += word.len()
+    // `log10` is the one name with digits in it.
+    if word == "log" && s.text[s.at..].starts_with("10") { s.at += 2 }
+    if word == "pi" { return Value { n: 3.141592653589793 } }
+    if word == "e" { return Value { n: 2.718281828459045 } }
+    if !s.eat('(') { fail CalcError { why: "Unknown name: $word" } }
+    let x = s.sum()?.n
+    if !s.eat(')') { fail CalcError { why: "A bracket is not closed" } }
+    s.worked = true
+    let n = match word {
+        "sqrt" => std.f64.sqrt(x),
+        "abs" => std.f64.abs(x),
+        "round" => std.f64.round(x),
+        "floor" => std.f64.floor(x),
+        "ceil" => -std.f64.floor(-x),
+        "ln" => std.f64.ln(x),
+        "log" => std.f64.log10(x),
+        "sin" => std.f64.sin(x),
+        "cos" => std.f64.sin(x + 1.5707963267948966),
+        "tan" => std.f64.sin(x) / std.f64.sin(x + 1.5707963267948966),
+        _ => fail CalcError { why: "Unknown function: $word" },
+    }
+    Value { n }
+}
+
+fn is_digit(b: u8) -> bool {
+    let (zero, nine): (u8, u8) = ('0', '9')
+    b >= zero && b <= nine
+}
+
+/// Digits with an optional point, and commas grouping thousands.
+fn Sum.number(mut s: Sum) -> f64 fails { CalcError } {
+    s.skip()
+    let digits = ""
+    loop {
+        let c = s.peek()
+        if is_digit(c) || c == '.' {
+            digits.push(s.text[s.at..s.at + 1])
+        } else if c != ',' || !s.groups_thousands() {
+            break
+        }
+        s.at += 1
+    }
+    let .Some(n) = (try std.num.parse_f64(digits)).ok() else { fail CalcError { why: "A number is missing" } }
+    n
+}
+
+/// Whether the comma here is followed by exactly three digits.
+fn Sum.groups_thousands(s: Sum) -> bool {
+    for k in 1..=3u64 {
+        if s.at + k >= s.text.len() || !is_digit(s.text.byte(s.at + k)) { return false }
+    }
+    s.at + 4 >= s.text.len() || !is_digit(s.text.byte(s.at + 4))
+}
+
+/// `value` to twelve significant figures, so `0.1 + 0.2` reads as 0.3.
+pub fn plain_number(value: f64) -> str {
+    let size = std.f64.abs(value)
+    if size == 0.0 { return "0" }
+    // Too large or small to write out in full.
+    if size >= 1_000_000_000_000_000.0 || size < 0.000_000_001 { return "$value" }
+    let places: u64 = 0
+    let scale: f64 = 1.0
+    while places < 20 && size * scale < 100_000_000_000.0 {
+        scale *= 10.0
+        places += 1
+    }
+    let digits = "${std.f64.round(size * scale).to_u64()}"
+    while digits.len() <= places {
+        digits = "0$digits"
+    }
+    let point = digits.len() - places
+    let whole: str = digits[0..point]
+    let end = digits.len()
+    while end > point && digits.byte(end - 1) == '0' { end -= 1 }
+    let fraction: str = digits[point..end]
+    let sign = if value < 0.0 { "-" } else { "" }
+    if fraction.is_empty() { "$sign$whole" } else { "$sign$whole.$fraction" }
+}
+
+/// `plain_number` with the thousands separated, for reading.
+pub fn grouped_number(value: f64) -> str {
+    let plain = plain_number(value)
+    if plain.contains("e") { return plain }
+    let start: u64 = if plain.starts_with("-") { 1 } else { 0 }
+    let point = plain.find(".") ?? plain.len()
+    let out = ""
+    for i in 0..plain.len() {
+        if i > start && i < point && (point - i) % 3 == 0 { out.push(",") }
+        out.push(plain[i..i + 1])
+    }
+    out
+}

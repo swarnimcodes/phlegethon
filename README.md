@@ -106,6 +106,11 @@ Default keys (the config file is the full list):
 | Super+Shift+R / Super+Ctrl+R | reload config / restart |
 | Super+Shift+E | exit |
 
+### Calculator
+
+Type a sum in the launcher (`12*(40+2)`, `2400 + 18%`, `15% of 90`, `sqrt(2)`) and press Return to
+copy the answer, using `wl-copy`. Start with `=` to force it and see what is wrong.
+
 ### Launcher commands
 
 Type `!` for searches (`!yt lofi beats`) and `/` for actions (`/theme`, `/lock`, `/reload`).
@@ -125,6 +130,7 @@ second.
 | `emit.blood` | manage and render sequences |
 | `monitors.blood` | monitor names, modes and workspace assignment |
 | `osd.blood` | the volume and brightness popup |
+| `calc.blood` | the launcher's calculator |
 | `commands.blood` | the launcher's `!` searches and `/` actions |
 | `input.blood` | touchpad settings |
 | `session.blood` | the state kept across a restart |

@@ -40,6 +40,8 @@ pub enum Act {
     Theme(str)
     /// Tell the window manager to read its config again.
     Reload
+    /// Put this text on the clipboard.
+    Copy(str)
 }
 
 pub struct Row {
@@ -85,7 +87,12 @@ pub fn Launcher.first_row(l: Launcher) -> u64 {
 
 fn Launcher.search_again(mut l: Launcher) {
     let rows: Vec<Row> = []
-    if l.query.starts_with("!") {
+    if l.query.starts_with("=") {
+        let typed: str = l.query[1..]
+        rows.push(sum_row(typed.trim(), l.query))
+    } else if l.answer_row() is .Some(row) {
+        rows.push(row)
+    } else if l.query.starts_with("!") {
         l.command_rows(mut rows, true)
     } else if l.query.starts_with("/") {
         l.command_rows(mut rows, false)
@@ -103,6 +110,33 @@ fn Launcher.search_again(mut l: Launcher) {
     }
     l.rows = rows
     l.selected = 0
+}
+
+/// The answer to what is typed, if it is a calculation and no application is called that.
+fn Launcher.answer_row(l: Launcher) -> Option<Row> {
+    if l.query.starts_with("!") || l.query.starts_with("/") { return .None }
+    let .Some(answer) = (try calculate(l.query)).ok() else { return .None }
+    if !answer.worked { return .None }
+    .Some(copy_row(answer.value))
+}
+
+fn copy_row(value: f64) -> Row {
+    let shown = grouped_number(value)
+    Row { title: "= $shown", detail: "Return to copy", icon: "accessories-calculator", act: .Copy(plain_number(value)) }
+}
+
+/// The row for `=`, which shows the answer or what is wrong.
+fn sum_row(typed: str, query: str) -> Row {
+    let why = "Type a calculation"
+    if !typed.is_empty() {
+        try {
+            return copy_row(calculate(typed)?.value)
+        } catch {
+            CalcError { why: reason } => why = reason.clone(),
+        }
+    }
+    // Choosing it changes nothing.
+    Row { title: why, detail: "", icon: "accessories-calculator", act: .Complete(query.clone()) }
 }
 
 /// Rows for `!key words` or `/key words`. Before a space the key may be partly typed.

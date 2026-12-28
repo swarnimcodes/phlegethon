@@ -1,0 +1,75 @@
+namespace phlegethon
+
+fn answer(text: str) -> str {
+    try {
+        grouped_number(calculate(text)?.value)
+    } catch {
+        CalcError { why } => why.clone(),
+    }
+}
+
+test "arithmetic follows the usual precedence" {
+    assert answer("12*(40+2)") == "504"
+    assert answer("2+3*4") == "14"
+    assert answer("10/4") == "2.5"
+    assert answer("2^3^2") == "512"
+    assert answer("-2^2") == "-4"
+    assert answer("(-2)^2") == "4"
+    assert answer("10 - 2 - 3") == "5"
+    assert answer("6 x 7") == "42"
+    assert answer("1,250,000 * 3") == "3,750,000"
+}
+
+test "percentages" {
+    assert answer("15% of 2400") == "360"
+    assert answer("2400 + 18%") == "2,832"
+    assert answer("200 - 10%") == "180"
+    assert answer("200 * 10%") == "20"
+}
+
+test "functions and constants" {
+    assert answer("sqrt(144)") == "12"
+    assert answer("round(2.5) + floor(2.9) + ceil(2.1)") == "8"
+    assert answer("log(1000) + log10(10)") == "4"
+    assert answer("2*pi") == "6.28318530718"
+    assert answer("cos(0)") == "1"
+}
+
+test "results are rounded sensibly" {
+    assert answer("0.1+0.2") == "0.3"
+    assert answer("1/3") == "0.333333333333"
+    assert answer("5-5") == "0"
+    assert answer("0 - 1234567.5") == "-1,234,567.5"
+}
+
+test "what cannot be answered says why" {
+    assert answer("1/0") == "No answer: divided by zero, or too large"
+    assert answer("12*(40+") == "A number is missing"
+    assert answer("(1+2") == "A bracket is not closed"
+    assert answer("7-zip") == "Unknown name: zip"
+    assert answer("1,23+1") == "Cannot read this calculation"
+}
+
+test "only real calculations are offered unasked" {
+    let l = Launcher.open([App { name: "Firefox", command: "firefox", detail: "", keywords: "" }], Map.new(), [])
+    for (typed, rows) in [("7", 0u64), ("pi", 0), ("fire", 1), ("12*(", 0), ("2+2", 1)] {
+        l.query = ""
+        l.key(0, typed, false)
+        assert l.rows.len() == rows
+    }
+    assert l.rows[0].title == "= 4"
+    l.choose()
+    let copied = if l.chosen is .Some(.Copy(text)) { text.clone() } else { "" }
+    assert copied == "4"
+}
+
+test "an equals sign always calculates and explains mistakes" {
+    let l = Launcher.open([], Map.new(), [])
+    l.key(0, "=7", false)
+    assert l.rows[0].title == "= 7"
+    l.query = ""
+    l.key(0, "=1/0", false)
+    assert l.rows[0].title == "No answer: divided by zero, or too large"
+    l.choose()
+    assert !l.done
+}
