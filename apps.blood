@@ -1,0 +1,127 @@
+/// Installed applications, from their `.desktop` files, and fuzzy search over them. No I/O.
+namespace phlegethon
+
+pub struct App {
+    name: str
+    /// The `Exec` line with its field codes removed.
+    command: str
+    /// The generic name, shown beside the name.
+    detail: str
+    /// Lower-case extra words to search.
+    keywords: str
+    terminal: bool = false
+}
+
+fn lower(s: str) -> str {
+    let out = std.bytes.of_str(s)
+    let big_a: u8 = 'A'
+    let big_z: u8 = 'Z'
+    for i in 0..out.len() {
+        if out[i] >= big_a && out[i] <= big_z { out[i] += 32 }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Drops `%f`, `%U` and the other field codes; `%%` is a literal percent sign.
+fn strip_field_codes(exec: str) -> str {
+    let marked = exec.replace("%%", "\x01")
+    for code in ["%f", "%F", "%u", "%U", "%i", "%c", "%k", "%d", "%D", "%n", "%N", "%v", "%m"] {
+        marked = marked.replace(code, "")
+    }
+    let out = marked.replace("\x01", "%")
+    out.trim().clone()
+}
+
+/// `.None` for anything that should not be listed.
+pub fn parse_desktop(src: str) -> Option<App> {
+    let app = App { name: "", command: "", detail: "", keywords: "" }
+    let inside = false
+    let kind = ""
+    for raw in src.split("\n") {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            inside = line == "[Desktop Entry]"
+            continue
+        }
+        if !inside { continue }
+        let .Some(at) = (try line.find("=")).ok() else { continue }
+        let value = line[at + 1..].trim()
+        match line[0..at].trim() {
+            "Name" => app.name = value.clone(),
+            "Exec" => app.command = strip_field_codes(value),
+            "GenericName" => app.detail = value.clone(),
+            "Keywords" => app.keywords = lower(value),
+            "Type" => kind = value.clone(),
+            "Terminal" => app.terminal = value == "true",
+            "NoDisplay" | "Hidden" => if value == "true" { return .None },
+            _ => {}
+        }
+    }
+    if kind != "Application" || app.name.is_empty() || app.command.is_empty() { return .None }
+    // A generic name that repeats the name adds nothing.
+    if app.detail == app.name { app.detail = "" }
+    .Some(app)
+}
+
+/// Whether the letters of `query` appear in `text` in order, and how far apart.
+fn spread(text: str, query: str) -> Option<i32> {
+    let found: u64 = 0
+    let gaps: i32 = 0
+    for i in 0..text.len() {
+        if found == query.len() { break }
+        if text.byte(i) == query.byte(found) {
+            found += 1
+        } else if found > 0 {
+            gaps += 1
+        }
+    }
+    if found == query.len() { .Some(gaps) } else { .None }
+}
+
+/// Higher is a better match, and zero is none. `query` must be lower-case.
+fn score(app: App, query: str) -> i32 {
+    let name = lower(app.name)
+    let short = 100 - std.num.min(name.len(), 100).to_u32().to_i32()
+    if name.starts_with(query) { return 4000 + short }
+    if name.contains(" $query") { return 3000 + short }
+    if name.contains(query) { return 2000 + short }
+    if app.keywords.contains(query) || lower(app.detail).contains(query) { return 1000 + short }
+    if spread(name, query) is .Some(gaps) { return std.num.max(500 - gaps * 10, 1) }
+    0
+}
+
+/// Indices of the matching apps, best first. `apps` must already be in name order, which
+/// decides ties and is the order shown for an empty query.
+pub fn search(apps: Vec<App>, query: str) -> Vec<u64> {
+    let wanted = lower(query)
+    let found: Vec<u64> = []
+    let scores: Vec<i32> = []
+    for i in 0..apps.len() {
+        let s = if wanted.is_empty() { 1 } else { score(apps[i], wanted) }
+        if s == 0 { continue }
+        let at = found.len()
+        found.push(i)
+        scores.push(s)
+        while at > 0 && scores[at - 1] < s {
+            found.swap(at - 1, at)
+            scores.swap(at - 1, at)
+            at -= 1
+        }
+    }
+    found
+}
+
+pub fn sort_by_name(mut apps: Vec<App>) {
+    let names: Vec<str> = []
+    for a in apps {
+        names.push(lower(a.name))
+    }
+    for i in 1..apps.len() {
+        let at = i
+        while at > 0 && names[at - 1] > names[at] {
+            names.swap(at - 1, at)
+            apps.swap(at - 1, at)
+            at -= 1
+        }
+    }
+}

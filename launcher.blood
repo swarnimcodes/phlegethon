@@ -1,0 +1,103 @@
+/// The launcher's model: what has been typed, what matches, and where things are on screen.
+namespace phlegethon
+
+/// Transparent space around the panel, for its shadow.
+pub const SHADOW: i32 = 24
+pub const PANEL_W: i32 = 640
+pub const INPUT_H: i32 = 60
+pub const ROW_H: i32 = 44
+pub const ROWS: u64 = 7
+pub const FOOT: i32 = 10
+
+const KEY_BACKSPACE: u32 = 0xff08
+const KEY_TAB: u32 = 0xff09
+const KEY_RETURN: u32 = 0xff0d
+const KEY_ESCAPE: u32 = 0xff1b
+const KEY_UP: u32 = 0xff52
+const KEY_DOWN: u32 = 0xff54
+const KEY_KEYPAD_ENTER: u32 = 0xff8d
+const KEY_BACKTAB: u32 = 0xfe20
+
+pub struct Launcher {
+    apps: Vec<App>
+    query: str = ""
+    hits: Vec<u64>
+    selected: u64 = 0
+    /// Set when an app is chosen.
+    chosen: Option<u64>
+    done: bool = false
+}
+
+pub fn Launcher.open(move apps: Vec<App>) -> Launcher {
+    sort_by_name(mut apps)
+    let hits = search(apps, "")
+    Launcher { apps, hits, chosen: .None }
+}
+
+pub fn Launcher.width() -> i32 { PANEL_W + 2 * SHADOW }
+
+pub fn Launcher.height() -> i32 {
+    INPUT_H + ROWS.to_u32().to_i32() * ROW_H + FOOT + 2 * SHADOW
+}
+
+/// The index in `hits` of the first row on screen.
+pub fn Launcher.first_row(l: Launcher) -> u64 {
+    if l.selected >= ROWS { l.selected + 1 - ROWS } else { 0 }
+}
+
+fn Launcher.search_again(mut l: Launcher) {
+    l.hits = search(l.apps, l.query)
+    l.selected = 0
+}
+
+fn Launcher.step(mut l: Launcher, back: bool) {
+    let n = l.hits.len()
+    if n > 0 { l.selected = (l.selected + if back { n - 1 } else { 1 }) % n }
+}
+
+pub fn Launcher.choose(mut l: Launcher) {
+    if l.selected < l.hits.len() {
+        l.chosen = .Some(l.hits[l.selected])
+        l.done = true
+    }
+}
+
+/// One key press: its keysym, the text it types, and whether Ctrl is held.
+pub fn Launcher.key(mut l: Launcher, sym: u32, text: str, ctrl: bool) {
+    if sym == KEY_ESCAPE {
+        l.done = true
+    } else if sym == KEY_RETURN || sym == KEY_KEYPAD_ENTER {
+        l.choose()
+    } else if sym == KEY_UP || sym == KEY_BACKTAB || (ctrl && sym == 'p') {
+        l.step(true)
+    } else if sym == KEY_DOWN || sym == KEY_TAB || (ctrl && sym == 'n') {
+        l.step(false)
+    } else if ctrl && sym == 'u' {
+        l.query = ""
+        l.search_again()
+    } else if sym == KEY_BACKSPACE {
+        if !l.query.is_empty() {
+            let end = l.query.floor_char_boundary(l.query.len() - 1)
+            let shorter: str = l.query[0..end]
+            l.query = shorter.clone()
+            l.search_again()
+        }
+    } else if !ctrl && !text.is_empty() && text.byte(0) >= 32 && text.byte(0) != 127 {
+        l.query.push(text)
+        l.search_again()
+    }
+}
+
+/// The row of `hits` under the point, in surface coordinates.
+pub fn Launcher.row_at(l: Launcher, x: i32, y: i32) -> Option<u64> {
+    let top = SHADOW + INPUT_H
+    if x < SHADOW || x >= SHADOW + PANEL_W || y < top { return .None }
+    let row = l.first_row() + ((y - top) / ROW_H).to_u32().to_u64()
+    if row < l.first_row() + ROWS && row < l.hits.len() { .Some(row) } else { .None }
+}
+
+/// Whether the point is on the panel rather than the transparent surround.
+pub fn Launcher.inside(l: Launcher, x: i32, y: i32) -> bool {
+    let rows = std.num.min(std.num.max(l.hits.len(), 1), ROWS).to_u32().to_i32()
+    x >= SHADOW && x < SHADOW + PANEL_W && y >= SHADOW && y < SHADOW + INPUT_H + rows * ROW_H + FOOT
+}

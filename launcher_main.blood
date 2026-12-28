@@ -1,0 +1,332 @@
+/// `phlegethon --launcher`: a Wayland client of its own, using layer shell, so it gets real
+/// keyboard input and also works on other compositors that have it.
+namespace phlegethon
+
+extern service Xkb {
+    fn context_new(flags: i32) -> u64 = "xkb_context_new"
+    fn keymap_new(context: u64, @ptr text: [u8], format: i32, flags: i32) -> u64 = "xkb_keymap_new_from_string"
+    fn state_new(keymap: u64) -> u64 = "xkb_state_new"
+    fn update(state: u64, depressed: u32, latched: u32, locked: u32, a: u32, b: u32, group: u32) -> u32 = "xkb_state_update_mask"
+    fn keysym(state: u64, key: u32) -> u32 = "xkb_state_key_get_one_sym"
+    fn text(state: u64, key: u32, @ptr mut into: [u8], size: u64) -> i32 = "xkb_state_key_get_utf8"
+    fn modifier(state: u64, name: std.ffi.CStr, kind: i32) -> i32 = "xkb_state_mod_name_is_active"
+    fn repeats(keymap: u64, key: u32) -> i32 = "xkb_keymap_key_repeats"
+}
+
+extern service Receive {
+    fn recvmsg(fd: i32, @ptr mut msg: [u64], flags: i32) -> i64 = "recvmsg"
+    fn pread(fd: i32, @ptr mut into: [u8], len: u64, offset: i64) -> i64 = "pread"
+}
+
+const MSG_CMSG_CLOEXEC: i32 = 0x40000000
+const XKB_MODS_EFFECTIVE: i32 = 8
+
+// Client object ids, in the order the objects are created.
+const L_REGISTRY: u32 = 2
+const L_SYNC: u32 = 3
+const L_COMPOSITOR: u32 = 4
+const L_SHM: u32 = 5
+const L_LAYER_SHELL: u32 = 6
+const L_SEAT: u32 = 7
+const L_SURFACE: u32 = 8
+const L_LAYER_SURFACE: u32 = 9
+const L_POOL: u32 = 10
+const L_BUFFER: u32 = 11
+const L_KEYBOARD: u32 = 13
+const L_POINTER: u32 = 14
+
+/// The connection and what the launcher has learnt from it.
+struct Client {
+    keymap: u64 = 0
+    keys: u64 = 0
+    /// Descriptors received and not yet claimed by an event.
+    fds: Vec<i32>
+    have_input: bool = false
+    configured: bool = false
+    dirty: bool = true
+    flip: bool = false
+    x: i32 = 0
+    y: i32 = 0
+    /// The key being held, when it next repeats, and the repeat timing in nanoseconds.
+    held: u32 = 0
+    next_repeat: u64 = 0
+    delay: u64 = 400_000_000
+    interval: u64 = 40_000_000
+}
+
+/// Reads what the compositor sent, keeping any descriptor that came with it.
+fn receive_with_fds(sock: i32, mut rx: std.bytes.Bytes, mut fds: Vec<i32>) -> bool needs { Receive, Sys } {
+    let data = Vec.filled<u64>(2048, 0)
+    let control = Vec.filled<u64>(8, 0)
+    let iov: Vec<u64> = [address_of(mut data), 2048 * 8]
+    let msg: Vec<u64> = [0, 0, address_of(mut iov), 1, address_of(mut control), 8 * 8, 0]
+    let n = Receive.recvmsg(sock, mut msg.items.slice_mut(0, 7), MSG_CMSG_CLOEXEC)
+    if n <= 0 { return false }
+    for i in 0..n.to_u64() {
+        rx.push_byte(((data[i / 8] >> (i % 8 * 8)) & 0xff).to_u8())
+    }
+    // The kernel wrote the control length back into the header.
+    if msg[5] >= 20 {
+        let count = (control[0] - 16) / 4
+        for k in 0..count {
+            fds.push(((control[2 + k / 2] >> (k % 2 * 32)) & 0xffffffff).to_u32().to_i32())
+        }
+    }
+    let _ = iov.len() + data.len() + control.len()
+    true
+}
+
+fn load_keymap(mut c: Client, fd: i32, size: u64) needs { Receive, Sys, Xkb } {
+    let text = Vec.filled<u8>(size, 0)
+    if Receive.pread(fd, mut text.items.slice_mut(0, size), size, 0) > 0 {
+        c.keymap = Xkb.keymap_new(Xkb.context_new(0), text.view_of(), 1, 0)
+        if c.keymap != 0 { c.keys = Xkb.state_new(c.keymap) }
+    }
+    let _ = Sys.close(fd)
+}
+
+fn press(c: Client, mut l: Launcher, key: u32) needs { Xkb } {
+    if c.keys == 0 { return }
+    let buffer = Vec.filled<u8>(16, 0)
+    let n = Xkb.text(c.keys, key, mut buffer.items.slice_mut(0, 16), 16)
+    let length = std.num.min(std.num.max(n, 0), 15).to_u32().to_u64()
+    let text = std.text.from_utf8_lossy(buffer.view_of()[0..length])
+    let ctrl = Xkb.modifier(c.keys, c"Control", XKB_MODS_EFFECTIVE) == 1
+    l.key(Xkb.keysym(c.keys, key), text, ctrl)
+}
+
+fn client_event(mut c: Client, mut l: Launcher, m: Msg, mut out: std.bytes.Bytes) needs { Receive, Sys, Xkb, std.sys.Clock } {
+    if m.object == L_LAYER_SURFACE {
+        if m.opcode == 0 {
+            send1(mut out, L_LAYER_SURFACE, 6, m.uint(0))
+            c.configured = true
+            c.dirty = true
+        } else {
+            l.done = true
+        }
+    } else if m.object == L_SEAT && m.opcode == 0 && !c.have_input {
+        c.have_input = true
+        send1(mut out, L_SEAT, 1, L_KEYBOARD)
+        send1(mut out, L_SEAT, 0, L_POINTER)
+    } else if m.object == L_KEYBOARD {
+        match m.opcode {
+            // The keymap's descriptor travels beside the message.
+            0 => if !c.fds.is_empty() {
+                let fd = c.fds[0]
+                c.fds.retain { x => x != fd }
+                load_keymap(mut c, fd, m.uint(1).to_u64())
+            },
+            2 => l.done = true,
+            3 => {
+                let key = m.uint(2) + 8
+                if m.uint(3) == 1 {
+                    press(c, mut l, key)
+                    c.dirty = true
+                    if c.keys != 0 && Xkb.repeats(c.keymap, key) == 1 {
+                        c.held = key
+                        c.next_repeat = std.sys.Clock.now() + c.delay
+                    }
+                } else if c.held == key {
+                    c.held = 0
+                }
+            }
+            4 => if c.keys != 0 {
+                let _ = Xkb.update(c.keys, m.uint(1), m.uint(2), m.uint(3), 0, 0, m.uint(4))
+            },
+            5 => if m.uint(0) > 0 {
+                c.interval = 1_000_000_000 / m.uint(0).to_u64()
+                c.delay = m.uint(1).to_u64() * 1_000_000
+            },
+            _ => {}
+        }
+    } else if m.object == L_POINTER {
+        // Coordinates are 24.8 fixed point.
+        if m.opcode == 0 {
+            c.x = m.int(2) / 256
+            c.y = m.int(3) / 256
+        } else if m.opcode == 2 {
+            c.x = m.int(1) / 256
+            c.y = m.int(2) / 256
+            if l.row_at(c.x, c.y) is .Some(row) {
+                if row != l.selected {
+                    l.selected = row
+                    c.dirty = true
+                }
+            }
+        } else if m.opcode == 3 && m.uint(3) == 1 {
+            if l.row_at(c.x, c.y) is .Some(row) {
+                l.selected = row
+                l.choose()
+            } else if !l.inside(c.x, c.y) {
+                l.done = true
+            }
+        }
+    }
+}
+
+/// `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, most preferred first.
+fn application_dirs() -> Vec<str> needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let dirs: Vec<str> = [std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"]
+    let system = std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
+    for d in system.split(":") {
+        dirs.push(d.clone())
+    }
+    let out: Vec<str> = []
+    for d in dirs {
+        out.push("$d/applications")
+    }
+    out
+}
+
+fn installed_apps() -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
+    let apps: Vec<App> = []
+    // A file hides one of the same name in a later directory, even if it lists nothing.
+    let seen: Vec<str> = []
+    for dir in application_dirs() {
+        let entries = std.sys.Fs.list(dir) ?? []
+        for e in entries {
+            if !e.name.ends_with(".desktop") || seen.contains(e.name) { continue }
+            seen.push(e.name.clone())
+            let name = e.name.clone()
+            if parse_desktop(std.sys.Fs.read_text("$dir/$name") ?? "") is .Some(app) { apps.push(app.clone()) }
+        }
+    }
+    apps
+}
+
+/// Connects, shows the panel, and runs what is chosen.
+fn launch(fd: std.os.Fd) needs { Gfx, Receive, Shapes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+    let l = Launcher.open(installed_apps())
+    let out = std.bytes.Bytes.new()
+    let rx = std.bytes.Bytes.new()
+    send1(mut out, 1, 1, L_REGISTRY)
+    send1(mut out, 1, 0, L_SYNC)
+    flush(fd, mut out)?
+
+    let compositor = Global {}
+    let shm = Global {}
+    let shell = Global {}
+    let seat = Global {}
+    let synced = false
+    while !synced {
+        receive(fd, mut rx)?
+        while !synced && next_msg(mut rx) is .Some(m) {
+            if m.object == L_SYNC { synced = true }
+            if m.object != L_REGISTRY || m.opcode != 0 { continue }
+            let word = 2 + (m.uint(1).to_u64() + 3) / 4
+            let found = Global { name: m.uint(0), version: m.uint(word) }
+            match m.text(1) {
+                "wl_compositor" => compositor = found,
+                "wl_shm" => shm = found,
+                "zwlr_layer_shell_v1" => shell = found,
+                "wl_seat" => seat = found,
+                _ => {}
+            }
+        }
+    }
+    if compositor.name == 0 || shm.name == 0 || shell.name == 0 || seat.name == 0 {
+        fail Startup { why: "the compositor lacks layer shell or another protocol the launcher needs" }
+    }
+
+    bind_global(mut out, compositor, "wl_compositor", 1, L_COMPOSITOR)
+    bind_global(mut out, shm, "wl_shm", 1, L_SHM)
+    bind_global(mut out, shell, "zwlr_layer_shell_v1", 1, L_LAYER_SHELL)
+    bind_global(mut out, seat, "wl_seat", std.num.min(seat.version, 5), L_SEAT)
+    send1(mut out, L_COMPOSITOR, 0, L_SURFACE)
+    // get_layer_surface on the overlay layer; no output means the focused one.
+    let at = begin_msg(mut out, L_LAYER_SHELL, 0)
+    put_u32(mut out, L_LAYER_SURFACE)
+    put_u32(mut out, L_SURFACE)
+    put_u32(mut out, 0)
+    put_u32(mut out, 3)
+    put_str(mut out, "phlegethon-launcher")
+    end_msg(mut out, at)
+    let width = Launcher.width()
+    let height = Launcher.height()
+    send2i(mut out, L_LAYER_SURFACE, 0, width, height)
+    send1(mut out, L_LAYER_SURFACE, 4, 1)
+    send0(mut out, L_SURFACE, 6)
+
+    let frame = width * height * 4
+    let memory = shared_memory((frame * 2).to_u32().to_u64())
+    if memory < 0 { fail Startup { why: "cannot create shared memory" } }
+    send2i(mut out, L_SHM, 0, L_POOL.to_i32(), frame * 2)
+    for i in 0..2i32 {
+        let buffer = begin_msg(mut out, L_POOL, 0)
+        put_u32(mut out, L_BUFFER + i.to_u32())
+        put_i32(mut out, i * frame)
+        put_i32(mut out, width)
+        put_i32(mut out, height)
+        put_i32(mut out, width * 4)
+        put_u32(mut out, 0)
+        end_msg(mut out, buffer)
+    }
+    let sock = fd.borrow().raw_fd()
+    let sent = send_with_fds(sock, out.view_of(), [memory])
+    if sent < 0 { fail Startup { why: "cannot send shared memory" } }
+    out.consume(sent.to_u64())
+
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let theme = load_theme()
+    let c = Client { fds: [] }
+    while !l.done {
+        if c.configured && c.dirty {
+            let offset = if c.flip { frame.to_u32().to_u64() } else { 0 }
+            paint_launcher(memory, offset, l, theme)
+            let attach = begin_msg(mut out, L_SURFACE, 1)
+            put_u32(mut out, L_BUFFER + if c.flip { 1 } else { 0 })
+            put_i32(mut out, 0)
+            put_i32(mut out, 0)
+            end_msg(mut out, attach)
+            let damage = begin_msg(mut out, L_SURFACE, 2)
+            put_i32(mut out, 0)
+            put_i32(mut out, 0)
+            put_i32(mut out, width)
+            put_i32(mut out, height)
+            end_msg(mut out, damage)
+            send0(mut out, L_SURFACE, 6)
+            c.flip = !c.flip
+            c.dirty = false
+        }
+        flush(fd, mut out)?
+        let now = std.sys.Clock.now()
+        let wait: Option<u64> = if c.held == 0 { .None } else { .Some(if c.next_repeat > now { c.next_repeat - now } else { 0 }) }
+        if std.sys.Poll.wait(mut poller, mut events, wait)? == 0 {
+            if c.held != 0 && std.sys.Clock.now() >= c.next_repeat {
+                press(c, mut l, c.held)
+                c.dirty = true
+                c.next_repeat += c.interval
+            }
+            continue
+        }
+        if !receive_with_fds(sock, mut rx, mut c.fds) { fail Startup { why: "the compositor closed the connection" } }
+        while !l.done && next_msg(mut rx) is .Some(m) {
+            if m.object == 1 && m.opcode == 0 { fail Startup { why: "protocol error: ${m.text(2)}" } }
+            client_event(mut c, mut l, m, mut out)
+        }
+    }
+    let _ = Sys.close(memory)
+
+    if l.chosen is .Some(i) {
+        let command = l.apps[i].command.clone()
+        if l.apps[i].terminal {
+            let terminal = std.sys.Env.var_non_empty("TERMINAL") ?? "foot"
+            spawn("setsid $terminal -e $command")
+        } else {
+            spawn("setsid $command")
+        }
+    }
+}
+
+/// Runs the launcher, unless one is already open.
+fn run_launcher() needs { Gfx, Receive, Shapes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
+    let dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/tmp"
+    let .Some(lock) = std.sys.Fs.try_lock_path("$dir/phlegethon-launcher.lock")? else { return }
+    defer std.sys.Fs.Lock.release(move lock)
+    let fd = std.sys.Unix.connect(socket_path()?)?
+    defer std.sys.Net.close_quiet(move fd)
+    launch(fd)?
+}

@@ -309,6 +309,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             std.sys.Stdio.write_out(default_theme())?
             return 0
         }
+        if std.os.args().contains("--launcher") {
+            provide { Gfx, Receive, Shapes, Sys, Xkb } { run_launcher()? }
+            return 0
+        }
         let fd = std.sys.Unix.connect(socket_path()?)?
         defer std.sys.Net.close_quiet(move fd)
         let restarted = std.os.args().contains("--restarted")

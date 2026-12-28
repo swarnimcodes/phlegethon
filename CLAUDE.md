@@ -56,6 +56,10 @@ To check it visually, run `river -c <script that execs ./phlegethon>` inside a s
 
 `session.blood` turns the model into text and back; `main.blood` writes it to `$XDG_RUNTIME_DIR/phlegethon-<display>.state` on change and reads it at startup. State that should survive a restart must be added to both `Wm.snapshot` and `parse_session`. Windows are matched by river's `identifier`, and monitors by name, which arrives after the first manage sequence.
 
+### Launcher
+
+`phlegethon --launcher` is a separate process and Wayland client, not part of the window manager. `launcher.blood` and `apps.blood` are pure; `launcher_main.blood` does the I/O and uses `recvmsg` because the keymap arrives as a descriptor. Its object ids are the `L_*` constants and must be created in ascending order. To test typing, send keys to a nested river with a virtual-keyboard client.
+
 ### Theme
 
 Colours and fonts come only from `wm.config.theme` (`theme.blood`), loaded from its own file beside the config. Do not hard-code a colour; add a semantic field to `Theme` if none fits.

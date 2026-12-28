@@ -1,0 +1,59 @@
+namespace phlegethon
+
+fn app(name: str) -> App {
+    App { name: name.clone(), command: name.clone(), detail: "", keywords: "" }
+}
+
+fn open() -> Launcher {
+    Launcher.open([app("Text Editor"), app("Firefox"), app("Files"), app("foot")])
+}
+
+fn top(l: Launcher) -> str {
+    if l.hits.is_empty() { "" } else { l.apps[l.hits[0]].name.clone() }
+}
+
+fn type_in(mut l: Launcher, text: str) {
+    l.key(0, text, false)
+}
+
+test "desktop entries are read and filtered" {
+    let a = parse_desktop("[Desktop Entry]\nType=Application\nName=Helium\nExec=helium --new %U\n[Desktop Action x]\nName=Other")
+    let found = if a is .Some(x) { "${x.name}|${x.command}" } else { "" }
+    assert found == "Helium|helium --new"
+    assert parse_desktop("[Desktop Entry]\nType=Application\nName=x\nExec=x\nNoDisplay=true").is_none()
+}
+
+test "typing narrows and ranks the list" {
+    let l = open()
+    assert l.hits.len() == 4
+    assert top(l) == "Files"
+    type_in(mut l, "f")
+    type_in(mut l, "i")
+    assert top(l) == "Files"
+    type_in(mut l, "r")
+    assert top(l) == "Firefox"
+    l.key(0xff08, "", false)
+    assert l.query == "fi"
+    l.key(0, "tx", false)
+    assert l.hits.is_empty()
+}
+
+test "a prefix beats a later word, which beats scattered letters" {
+    let l = open()
+    type_in(mut l, "ed")
+    assert top(l) == "Text Editor"
+    l.key('u', "", true)
+    type_in(mut l, "ffx")
+    assert top(l) == "Firefox"
+}
+
+test "return chooses the selected app and escape closes" {
+    let l = open()
+    l.key(0xff54, "", false)
+    l.key(0xff0d, "\r", false)
+    let name = if l.chosen is .Some(i) { l.apps[i].name.clone() } else { "" }
+    assert name == "Firefox"
+    let other = open()
+    other.key(0xff1b, "", false)
+    assert other.done && other.chosen.is_none()
+}

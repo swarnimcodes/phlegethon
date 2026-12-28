@@ -105,3 +105,122 @@ fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, ui
     Gfx.context_free(context)
     Gfx.surface_free(surface)
 }
+
+extern service Shapes {
+    fn set_rgba(context: u64, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba"
+    fn arc(context: u64, x: f64, y: f64, radius: f64, from: f64, to: f64) = "cairo_arc"
+    fn new_path(context: u64) = "cairo_new_path"
+    fn close_path(context: u64) = "cairo_close_path"
+}
+
+const ARGB32: i32 = 0
+const HALF_PI: f64 = 1.5707963267948966
+
+fn set_rgba(context: u64, color: u32, alpha: f64) needs { Shapes } {
+    let r = ((color >> 24) & 0xff).to_f64() / 255.0
+    let g = ((color >> 16) & 0xff).to_f64() / 255.0
+    let b = ((color >> 8) & 0xff).to_f64() / 255.0
+    Shapes.set_rgba(context, r, g, b, alpha)
+}
+
+fn rounded(context: u64, x: i32, y: i32, w: i32, h: i32, radius: i32) needs { Gfx, Shapes } {
+    let r = radius.to_f64()
+    let left = x.to_f64()
+    let top = y.to_f64()
+    let right = left + w.to_f64()
+    let bottom = top + h.to_f64()
+    Shapes.new_path(context)
+    Shapes.arc(context, right - r, top + r, r, -HALF_PI, 0.0)
+    Shapes.arc(context, right - r, bottom - r, r, 0.0, HALF_PI)
+    Shapes.arc(context, left + r, bottom - r, r, HALF_PI, 2.0 * HALF_PI)
+    Shapes.arc(context, left + r, top + r, r, 2.0 * HALF_PI, 3.0 * HALF_PI)
+    Shapes.close_path(context)
+    Gfx.fill(context)
+}
+
+/// The theme's font family at its size plus `extra` points.
+fn resized(font: str, extra: u64) -> str {
+    let words = font.split(" ")
+    let .Some(points) = (try std.num.parse_u64(words[words.len() - 1])).ok() else { return font.clone() }
+    let family: Vec<str> = []
+    for i in 0..words.len() - 1 {
+        family.push(words[i].clone())
+    }
+    let name = std.text.join(family, " ")
+    "$name ${points + extra}"
+}
+
+/// Draws the launcher and writes premultiplied ARGB pixels into `memory` at `offset`.
+fn paint_launcher(memory: i32, offset: u64, l: Launcher, theme: Theme) needs { Gfx, Shapes, Sys } {
+    let width = Launcher.width()
+    let height = Launcher.height()
+    let surface = Gfx.surface_new(ARGB32, width, height)
+    let context = Gfx.context_new(surface)
+
+    let rows = std.num.min(std.num.max(l.hits.len(), 1), ROWS).to_u32().to_i32()
+    let panel_h = INPUT_H + rows * ROW_H + FOOT
+    // A soft shadow: faint rounded rectangles, each a little larger than the next.
+    for spread in 1..=SHADOW - 8 {
+        set_rgba(context, 0x000000ff, 0.018)
+        rounded(context, SHADOW - spread, SHADOW - spread + 6, PANEL_W + 2 * spread, panel_h + 2 * spread, 16 + spread)
+    }
+    set_rgba(context, theme.surface, 0.9)
+    rounded(context, SHADOW - 1, SHADOW - 1, PANEL_W + 2, panel_h + 2, 17)
+    set_rgba(context, theme.background, 0.97)
+    rounded(context, SHADOW, SHADOW, PANEL_W, panel_h, 16)
+
+    let layout = Gfx.layout_new(context)
+    Gfx.layout_set_single_line(layout, 1)
+    Gfx.layout_set_ellipsize(layout, ELLIPSIZE_END)
+    let big = load_font(resized(theme.font, 7))
+    let normal = load_font(resized(theme.font, 1))
+    let small = load_font(theme.font)
+    let text_x = SHADOW + 22
+    let room = PANEL_W - 44
+
+    let empty = l.query.is_empty()
+    let typed = if empty { "Search applications" } else { l.query.clone() }
+    let (typed_w, typed_h) = set_text(layout, big, typed, room)
+    let typed_y = SHADOW + (INPUT_H - typed_h) / 2
+    show_at(context, layout, text_x, typed_y, (if empty { theme.muted } else { theme.text }) >> 8)
+    // The text cursor.
+    set_rgba(context, theme.accent, 1.0)
+    Gfx.rectangle(context, (text_x + if empty { -3 } else { typed_w + 2 }).to_f64(), typed_y.to_f64(), 2.0, typed_h.to_f64())
+    Gfx.fill(context)
+    set_rgba(context, theme.surface, 0.6)
+    Gfx.rectangle(context, SHADOW.to_f64(), (SHADOW + INPUT_H - 1).to_f64(), PANEL_W.to_f64(), 1.0)
+    Gfx.fill(context)
+
+    let top = SHADOW + INPUT_H + FOOT / 2
+    if l.hits.is_empty() {
+        let (_, h) = set_text(layout, normal, "No matches", room)
+        show_at(context, layout, text_x, top + (ROW_H - h) / 2, theme.muted >> 8)
+    }
+    let first = l.first_row()
+    let last = std.num.min(first + ROWS, l.hits.len())
+    for row in first..last {
+        let i = l.hits[row]
+        let y = top + (row - first).to_u32().to_i32() * ROW_H
+        let selected = row == l.selected
+        if selected {
+            set_rgba(context, theme.accent, 1.0)
+            rounded(context, SHADOW + 8, y + 2, PANEL_W - 16, ROW_H - 4, 9)
+        }
+        let ink = if selected { readable_on(theme.accent) >> 8 } else { theme.text >> 8 }
+        let faint = if selected { ink } else { theme.muted >> 8 }
+        let (dw, dh) = set_text(layout, small, l.apps[i].detail, 220)
+        show_at(context, layout, SHADOW + PANEL_W - 22 - dw, y + (ROW_H - dh) / 2, faint)
+        let (_, h) = set_text(layout, normal, l.apps[i].name, room - dw - 16)
+        show_at(context, layout, text_x, y + (ROW_H - h) / 2, ink)
+    }
+
+    Gfx.surface_flush(surface)
+    let size = (width * height * 4).to_u32().to_u64()
+    let _ = Sys.pwrite(memory, Gfx.surface_data(surface), size, offset.to_i64())
+    for font in [big, normal, small] {
+        Gfx.font_free(font)
+    }
+    Gfx.unref(layout)
+    Gfx.context_free(context)
+    Gfx.surface_free(surface)
+}

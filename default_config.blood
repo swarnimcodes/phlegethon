@@ -26,7 +26,8 @@ bar true
 
 # bind <modifiers>, <key>, <action>[, <argument>]
 bind super, Return, spawn, foot
-bind super, d, spawn, fuzzel
+bind super, d, spawn, phlegethon --launcher
+bind super+shift, d, spawn, fuzzel
 bind super, q, close
 bind super+shift, e, exit
 bind super+shift, r, reload

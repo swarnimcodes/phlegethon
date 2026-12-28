@@ -4,7 +4,7 @@ A window manager for the [river](https://codeberg.org/river/river) Wayland compo
 [Blood](https://github.com/anomalyco/blood) and inspired by [rhine](https://codeberg.org/Sivecano/rhine).
 
 It speaks the Wayland wire protocol itself: no libwayland and no C shim. The only libraries
-beyond Blood's standard library are Cairo and Pango, which draw the bar's text.
+beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon for the launcher's keyboard.
 
 ## Features
 
@@ -12,6 +12,7 @@ beyond Blood's standard library are Cairo and Pango, which draw the bar's text.
 - Nine workspaces, one shown per output, optionally assigned to monitors
 - Floating and fullscreen windows; move and resize with Super + left/right drag
 - Focus follows the pointer, but only when the pointer actually moves
+- A built-in application launcher with fuzzy search
 - A built-in bar: clickable workspaces, window title, battery and clock (`bar false` turns it off)
 - Layer shell (bars, launchers) with exclusive zones
 - Plain-text config, reloadable in place
@@ -19,7 +20,7 @@ beyond Blood's standard library are Cairo and Pango, which draw the bar's text.
 
 ## Build
 
-Needs Linux, river 0.4 or newer, Clang 16+, Blood 0.0.25, Cairo and Pango. The default fonts
+Needs Linux, river 0.4 or newer, Clang 16+, Blood 0.0.25, Cairo, Pango and xkbcommon. The default fonts
 are Inter and JetBrains Mono.
 
 ```sh
@@ -71,11 +72,15 @@ bar. Super+Shift+R reloads it along with the config.
 phlegethon --print-theme > ~/.config/phlegethon/theme
 ```
 
+`phlegethon --launcher` searches your installed applications. It uses the same theme, needs
+layer shell, and so also runs on other compositors that have it, such as Hyprland and Sway.
+
 Default keys (the config file is the full list):
 
 | Keys | Action |
 |---|---|
-| Super+Return / Super+D | `foot` / `fuzzel` |
+| Super+Return / Super+D | `foot` / launcher |
+| Super+Shift+D | `fuzzel` |
 | Super+Q | close window |
 | Super+H J K L | focus left, down, up, right (add Shift to move) |
 | Super+Tab | previous workspace |
@@ -100,7 +105,8 @@ Default keys (the config file is the full list):
 | `emit.blood` | manage and render sequences |
 | `monitors.blood` | monitor names, modes and workspace assignment |
 | `session.blood` | the state kept across a restart |
-| `bar.blood`, `paint.blood` | the built-in bar, and drawing it with Cairo and Pango |
+| `bar.blood`, `paint.blood` | the built-in bar, and drawing with Cairo and Pango |
+| `apps.blood`, `launcher.blood`, `launcher_main.blood` | the launcher: desktop files and search, its model, and its Wayland client |
 | `main.blood` | the socket, globals, clock and spawning |
 | `system.blood` | libc calls for shared memory and passing it to river |
 
