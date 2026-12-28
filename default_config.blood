@@ -16,6 +16,8 @@ focus_follows_pointer true
 # The built-in bar. Set to false to use another one.
 bar true
 # startup waybar
+# Float windows whose app id contains this. Password prompts (polkit) always do.
+# float pavucontrol
 
 # Monitors are named as `wlr-randr` lists them.
 # monitor <name> <width>x<height>[@<hz>] [<x>,<y>]

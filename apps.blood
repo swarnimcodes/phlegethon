@@ -9,6 +9,8 @@ pub struct App {
     detail: str
     /// Lower-case extra words to search.
     keywords: str
+    /// An icon name or an absolute path.
+    icon: str = ""
     terminal: bool = false
 }
 
@@ -51,6 +53,7 @@ pub fn parse_desktop(src: str) -> Option<App> {
             "Exec" => app.command = strip_field_codes(value),
             "GenericName" => app.detail = value.clone(),
             "Keywords" => app.keywords = lower(value),
+            "Icon" => app.icon = value.clone(),
             "Type" => kind = value.clone(),
             "Terminal" => app.terminal = value == "true",
             "NoDisplay" | "Hidden" => if value == "true" { return .None },
@@ -90,15 +93,18 @@ fn score(app: App, query: str) -> i32 {
     0
 }
 
-/// Indices of the matching apps, best first. `apps` must already be in name order, which
-/// decides ties and is the order shown for an empty query.
-pub fn search(apps: Vec<App>, query: str) -> Vec<u64> {
+/// Indices of the matching apps, best first. How well the name matches comes first, then how
+/// often the app has been launched (`uses`, by name), then the order of `apps`.
+pub fn search(apps: Vec<App>, query: str, uses: Map<str, u32>) -> Vec<u64> {
     let wanted = lower(query)
     let found: Vec<u64> = []
     let scores: Vec<i32> = []
     for i in 0..apps.len() {
         let s = if wanted.is_empty() { 1 } else { score(apps[i], wanted) }
         if s == 0 { continue }
+        // Capped so that habit never lifts a weak match into a better class of match.
+        let often = std.num.min(uses.lookup(apps[i].name.clone()) ?? 0, 40)
+        s += often.to_i32() * 12
         let at = found.len()
         found.push(i)
         scores.push(s)
@@ -109,6 +115,30 @@ pub fn search(apps: Vec<App>, query: str) -> Vec<u64> {
         }
     }
     found
+}
+
+/// One `count name` line per app that has been launched.
+pub fn parse_uses(src: str) -> Map<str, u32> {
+    let uses: Map<str, u32> = Map.new()
+    for line in src.split("\n") {
+        let .Some(at) = (try line.find(" ")).ok() else { continue }
+        let .Some(count) = (try std.num.parse_u64(line[0..at])).ok() else { continue }
+        let name = line[at + 1..].clone()
+        if !name.is_empty() && count < 1_000_000 { uses.insert(name, count.to_u32()) }
+    }
+    uses
+}
+
+/// The file's text after one more launch of `name`.
+pub fn record_use(src: str, name: str) -> str {
+    let uses = parse_uses(src)
+    let count = (uses.lookup(name.clone()) ?? 0) + 1
+    let out = "$count $name\n"
+    for line in src.split("\n") {
+        let .Some(at) = (try line.find(" ")).ok() else { continue }
+        if line[at + 1..] != name { out.push("$line\n") }
+    }
+    out
 }
 
 pub fn sort_by_name(mut apps: Vec<App>) {

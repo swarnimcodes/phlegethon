@@ -5,7 +5,7 @@ fn app(name: str) -> App {
 }
 
 fn open() -> Launcher {
-    Launcher.open([app("Text Editor"), app("Firefox"), app("Files"), app("foot")])
+    Launcher.open([app("Text Editor"), app("Firefox"), app("Files"), app("foot")], Map.new())
 }
 
 fn top(l: Launcher) -> str {
@@ -56,4 +56,27 @@ test "return chooses the selected app and escape closes" {
     let other = open()
     other.key(0xff1b, "", false)
     assert other.done && other.chosen.is_none()
+}
+
+test "icons are looked for in the chosen theme first" {
+    let a = parse_desktop("[Desktop Entry]\nType=Application\nName=x\nExec=x\nIcon=zed")
+    let icon = if a is .Some(x) { x.icon.clone() } else { "" }
+    assert icon == "zed"
+    let found = icon_candidates(icon, "Papirus", ["/usr/share"])
+    assert found[0] == "/usr/share/icons/Papirus/48x48/apps/zed.svg"
+    assert found.contains("/usr/share/pixmaps/zed.png")
+    assert icon_candidates("/opt/x.png", "Papirus", ["/usr/share"]) == ["/opt/x.png"]
+}
+
+test "apps launched more often come first, within their kind of match" {
+    let history = record_use(record_use(record_use("", "foot"), "Firefox"), "foot")
+    let uses = parse_uses(history)
+    assert uses.lookup("foot") == Option<u32>.Some(2)
+    let l = Launcher.open([app("Files"), app("Firefox"), app("foot"), app("Barefoot")], uses)
+    assert top(l) == "foot"
+    l.key(0, "fi", false)
+    assert top(l) == "Firefox"
+    l.key('u', "", true)
+    l.key(0, "bare", false)
+    assert top(l) == "Barefoot"
 }

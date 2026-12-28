@@ -10,9 +10,10 @@ beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon fo
 
 - Layouts per workspace: `bsp`, `tall` (master and stack), `monocle`, `scrolling`
 - Nine workspaces, one shown per output, optionally assigned to monitors
+- Password prompts float centred, as do windows you name with `float`
 - Floating and fullscreen windows; move and resize with Super + left/right drag
 - Focus follows the pointer, but only when the pointer actually moves
-- A built-in application launcher with fuzzy search
+- A built-in application launcher with fuzzy search, icons and most-used apps first
 - A built-in bar: clickable workspaces, window title, battery and clock (`bar false` turns it off)
 - Layer shell (bars, launchers) with exclusive zones
 - Plain-text config, reloadable in place
@@ -20,7 +21,7 @@ beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon fo
 
 ## Build
 
-Needs Linux, river 0.4 or newer, Clang 16+, Blood 0.0.25, Cairo, Pango and xkbcommon. The default fonts
+Needs Linux, river 0.4 or newer, Clang 16+, Blood 0.0.25, Cairo, Pango, librsvg and xkbcommon. The default fonts
 are Inter and JetBrains Mono.
 
 ```sh
@@ -106,7 +107,7 @@ Default keys (the config file is the full list):
 | `monitors.blood` | monitor names, modes and workspace assignment |
 | `session.blood` | the state kept across a restart |
 | `bar.blood`, `paint.blood` | the built-in bar, and drawing with Cairo and Pango |
-| `apps.blood`, `launcher.blood`, `launcher_main.blood` | the launcher: desktop files and search, its model, and its Wayland client |
+| `apps.blood`, `icons.blood`, `launcher.blood`, `launcher_main.blood` | the launcher: desktop files and search, its model, and its Wayland client |
 | `main.blood` | the socket, globals, clock and spawning |
 | `system.blood` | libc calls for shared memory and passing it to river |
 

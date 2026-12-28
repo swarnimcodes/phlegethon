@@ -480,7 +480,12 @@ fn Wm.window_event(mut wm: Wm, i: u64, m: Msg, mut out: std.bytes.Bytes) {
                 }
             }
         }
-        3 => wm.windows[i].app_id = m.text(0),
+        3 => {
+            wm.windows[i].app_id = m.text(0)
+            if wm.windows[i].is_new && wm.config.floats_app(wm.windows[i].app_id) {
+                wm.windows[i].floating = true
+            }
+        }
         4 => wm.windows[i].title = m.text(0),
         // Dialogs have parents and float.
         5 => if m.uint(0) != 0 { wm.windows[i].floating = true },

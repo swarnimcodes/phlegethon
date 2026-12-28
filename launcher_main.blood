@@ -165,25 +165,22 @@ fn client_event(mut c: Client, mut l: Launcher, m: Msg, mut out: std.bytes.Bytes
 }
 
 /// `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, most preferred first.
-fn application_dirs() -> Vec<str> needs { std.sys.Env } {
+fn data_dirs() -> Vec<str> needs { std.sys.Env } {
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let dirs: Vec<str> = [std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"]
     let system = std.sys.Env.var_non_empty("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
     for d in system.split(":") {
         dirs.push(d.clone())
     }
-    let out: Vec<str> = []
-    for d in dirs {
-        out.push("$d/applications")
-    }
-    out
+    dirs
 }
 
 fn installed_apps() -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
     let apps: Vec<App> = []
     // A file hides one of the same name in a later directory, even if it lists nothing.
     let seen: Vec<str> = []
-    for dir in application_dirs() {
+    for data in data_dirs() {
+        let dir = "$data/applications"
         let entries = std.sys.Fs.list(dir) ?? []
         for e in entries {
             if !e.name.ends_with(".desktop") || seen.contains(e.name) { continue }
@@ -195,9 +192,29 @@ fn installed_apps() -> Vec<App> needs { std.sys.Env, std.sys.Fs } {
     apps
 }
 
+/// Where launch counts are kept.
+fn uses_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "$home/.local/state"
+    "$state/phlegethon"
+}
+
+/// Counts a launch. Losing the count is not worth stopping the launch for.
+fn remember_use(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dir = uses_dir()
+    let path = "$dir/launches"
+    let text = record_use(std.sys.Fs.read_text(path) ?? "", name)
+    let made = (try std.sys.Fs.make_dir_all(dir)).is_ok()
+    if !made || (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())).is_err() {
+        std.sys.Stdio.eprintln("phlegethon: cannot write $path")
+    }
+}
+
 /// Connects, shows the panel, and runs what is chosen.
-fn launch(fd: std.os.Fd) needs { Gfx, Receive, Shapes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
-    let l = Launcher.open(installed_apps())
+fn launch(fd: std.os.Fd) needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+    let history = uses_dir()
+    let uses = parse_uses(std.sys.Fs.read_text("$history/launches") ?? "")
+    let l = Launcher.open(installed_apps(), uses)
     let out = std.bytes.Bytes.new()
     let rx = std.bytes.Bytes.new()
     send1(mut out, 1, 1, L_REGISTRY)
@@ -272,10 +289,12 @@ fn launch(fd: std.os.Fd) needs { Gfx, Receive, Shapes, Sys, Xkb, std.sys.Clock, 
     let events: Vec<std.sys.PollEvent> = []
     let theme = load_theme()
     let c = Client { fds: [] }
+    let icons: Map<str, u64> = Map.new()
+    let dirs = data_dirs()
     while !l.done {
         if c.configured && c.dirty {
             let offset = if c.flip { frame.to_u32().to_u64() } else { 0 }
-            paint_launcher(memory, offset, l, theme)
+            paint_launcher(memory, offset, l, theme, mut icons, dirs)
             let attach = begin_msg(mut out, L_SURFACE, 1)
             put_u32(mut out, L_BUFFER + if c.flip { 1 } else { 0 })
             put_i32(mut out, 0)
@@ -311,6 +330,7 @@ fn launch(fd: std.os.Fd) needs { Gfx, Receive, Shapes, Sys, Xkb, std.sys.Clock, 
     let _ = Sys.close(memory)
 
     if l.chosen is .Some(i) {
+        remember_use(l.apps[i].name)
         let command = l.apps[i].command.clone()
         if l.apps[i].terminal {
             let terminal = std.sys.Env.var_non_empty("TERMINAL") ?? "foot"
@@ -322,7 +342,7 @@ fn launch(fd: std.os.Fd) needs { Gfx, Receive, Shapes, Sys, Xkb, std.sys.Clock, 
 }
 
 /// Runs the launcher, unless one is already open.
-fn run_launcher() needs { Gfx, Receive, Shapes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
+fn run_launcher() needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
     let dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/tmp"
     let .Some(lock) = std.sys.Fs.try_lock_path("$dir/phlegethon-launcher.lock")? else { return }
     defer std.sys.Fs.Lock.release(move lock)

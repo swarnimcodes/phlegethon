@@ -1,0 +1,103 @@
+/// Finds the icon a `.desktop` file names and rasterises it, for the launcher.
+namespace phlegethon
+
+pub const ICON: i32 = 28
+
+/// Where the icon called `name` may be, best first. An absolute path is used as it is.
+pub fn icon_candidates(name: str, theme: str, data_dirs: Vec<str>) -> Vec<str> {
+    if name.is_empty() { return [] }
+    if name.starts_with("/") { return [name.clone()] }
+    let folders: Vec<str> = []
+    for dir in data_dirs {
+        for size in ["48x48", "64x64", "scalable"] {
+            folders.push("$dir/icons/$theme/$size/apps")
+        }
+    }
+    for dir in data_dirs {
+        for size in ["scalable", "256x256", "128x128", "64x64", "48x48", "32x32"] {
+            folders.push("$dir/icons/hicolor/$size/apps")
+        }
+        folders.push("$dir/icons/$theme/48x48/devices")
+        folders.push("$dir/icons/$theme/48x48/categories")
+        folders.push("$dir/icons/Adwaita/scalable/apps")
+        folders.push("$dir/icons/AdwaitaLegacy/48x48/legacy")
+        folders.push("$dir/pixmaps")
+    }
+    let out: Vec<str> = []
+    for folder in folders {
+        out.push("$folder/$name.svg")
+        out.push("$folder/$name.png")
+    }
+    out
+}
+
+extern service Images {
+    fn png_new(@ptr path: [u8]) -> u64 = "cairo_image_surface_create_from_png"
+    fn status(surface: u64) -> i32 = "cairo_surface_status"
+    fn width(surface: u64) -> i32 = "cairo_image_surface_get_width"
+    fn height(surface: u64) -> i32 = "cairo_image_surface_get_height"
+    fn save(context: u64) = "cairo_save"
+    fn restore(context: u64) = "cairo_restore"
+    fn translate(context: u64, x: f64, y: f64) = "cairo_translate"
+    fn scale(context: u64, x: f64, y: f64) = "cairo_scale"
+    fn source(context: u64, surface: u64, x: f64, y: f64) = "cairo_set_source_surface"
+    fn paint(context: u64) = "cairo_paint"
+    fn svg_new(@ptr path: [u8], error: u64) -> u64 = "rsvg_handle_new_from_file"
+    // The viewport is a `RsvgRectangle`: x, y, width and height.
+    fn svg_render(svg: u64, context: u64, @ptr viewport: [f64], error: u64) -> i32 = "rsvg_handle_render_document"
+}
+
+/// An `ICON`-sized surface holding the image at `path`, or zero if it cannot be read.
+fn rasterise(path: str) -> u64 needs { Gfx, Images } {
+    let file = std.bytes.of_str(path)
+    file.push(0)
+    let surface = Gfx.surface_new(ARGB32, ICON, ICON)
+    let context = Gfx.context_new(surface)
+    let drawn = false
+    let side = ICON.to_f64()
+    if path.ends_with(".svg") {
+        let svg = Images.svg_new(file.view_of(), 0)
+        if svg != 0 {
+            let viewport: Vec<f64> = [0.0, 0.0, side, side]
+            drawn = Images.svg_render(svg, context, viewport.view_of(), 0) != 0
+            Gfx.unref(svg)
+        }
+    } else {
+        let image = Images.png_new(file.view_of())
+        if Images.status(image) == 0 {
+            let w = Images.width(image).to_f64()
+            let h = Images.height(image).to_f64()
+            let factor = std.num.min(side / w, side / h)
+            Images.translate(context, (side - w * factor) / 2.0, (side - h * factor) / 2.0)
+            Images.scale(context, factor, factor)
+            Images.source(context, image, 0.0, 0.0)
+            Images.paint(context)
+            drawn = true
+        }
+        Gfx.surface_free(image)
+    }
+    Gfx.context_free(context)
+    if drawn { return surface }
+    Gfx.surface_free(surface)
+    0
+}
+
+/// The surface for an app's icon, or zero. Each name is looked up and drawn once.
+fn icon_surface(mut cache: Map<str, u64>, name: str, theme: str, data_dirs: Vec<str>) -> u64 needs { Gfx, Images, std.sys.Fs } {
+    if cache.lookup(name.clone()) is .Some(surface) { return surface }
+    let surface: u64 = 0
+    for path in icon_candidates(name, theme, data_dirs) {
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        surface = rasterise(path)
+        if surface != 0 { break }
+    }
+    cache.insert(name.clone(), surface)
+    surface
+}
+
+fn draw_icon(context: u64, surface: u64, x: i32, y: i32) needs { Gfx, Images } {
+    Images.save(context)
+    Images.source(context, surface, x.to_f64(), y.to_f64())
+    Images.paint(context)
+    Images.restore(context)
+}

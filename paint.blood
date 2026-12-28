@@ -151,7 +151,7 @@ fn resized(font: str, extra: u64) -> str {
 }
 
 /// Draws the launcher and writes premultiplied ARGB pixels into `memory` at `offset`.
-fn paint_launcher(memory: i32, offset: u64, l: Launcher, theme: Theme) needs { Gfx, Shapes, Sys } {
+fn paint_launcher(memory: i32, offset: u64, l: Launcher, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Shapes, Sys, std.sys.Fs } {
     let width = Launcher.width()
     let height = Launcher.height()
     let surface = Gfx.surface_new(ARGB32, width, height)
@@ -210,8 +210,24 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, theme: Theme) needs { G
         let faint = if selected { ink } else { theme.muted >> 8 }
         let (dw, dh) = set_text(layout, small, l.apps[i].detail, 220)
         show_at(context, layout, SHADOW + PANEL_W - 22 - dw, y + (ROW_H - dh) / 2, faint)
-        let (_, h) = set_text(layout, normal, l.apps[i].name, room - dw - 16)
-        show_at(context, layout, text_x, y + (ROW_H - h) / 2, ink)
+        let icon_x = SHADOW + 20
+        let icon_y = y + (ROW_H - ICON) / 2
+        let icon = icon_surface(mut icons, l.apps[i].icon, theme.icon_theme, data_dirs)
+        if icon != 0 {
+            draw_icon(context, icon, icon_x, icon_y)
+        } else {
+            // No image: a tile with the first letter.
+            set_rgba(context, theme.surface, 1.0)
+            rounded(context, icon_x, icon_y, ICON, ICON, 7)
+            let name = l.apps[i].name.clone()
+            let end = name.floor_char_boundary(1)
+            let letter: str = name[0..std.num.max(end, 1)]
+            let (lw, lh) = set_text(layout, normal, letter, -1)
+            show_at(context, layout, icon_x + (ICON - lw) / 2, icon_y + (ICON - lh) / 2, theme.text >> 8)
+        }
+        let name_x = icon_x + ICON + 14
+        let (_, h) = set_text(layout, normal, l.apps[i].name, SHADOW + PANEL_W - 22 - dw - 16 - name_x)
+        show_at(context, layout, name_x, y + (ROW_H - h) / 2, ink)
     }
 
     Gfx.surface_flush(surface)

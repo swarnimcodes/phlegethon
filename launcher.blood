@@ -20,6 +20,8 @@ const KEY_BACKTAB: u32 = 0xfe20
 
 pub struct Launcher {
     apps: Vec<App>
+    /// Launch counts by app name.
+    uses: Map<str, u32>
     query: str = ""
     hits: Vec<u64>
     selected: u64 = 0
@@ -28,10 +30,10 @@ pub struct Launcher {
     done: bool = false
 }
 
-pub fn Launcher.open(move apps: Vec<App>) -> Launcher {
+pub fn Launcher.open(move apps: Vec<App>, move uses: Map<str, u32>) -> Launcher {
     sort_by_name(mut apps)
-    let hits = search(apps, "")
-    Launcher { apps, hits, chosen: .None }
+    let hits = search(apps, "", uses)
+    Launcher { apps, uses, hits, chosen: .None }
 }
 
 pub fn Launcher.width() -> i32 { PANEL_W + 2 * SHADOW }
@@ -46,7 +48,7 @@ pub fn Launcher.first_row(l: Launcher) -> u64 {
 }
 
 fn Launcher.search_again(mut l: Launcher) {
-    l.hits = search(l.apps, l.query)
+    l.hits = search(l.apps, l.query, l.uses)
     l.selected = 0
 }
 

@@ -20,3 +20,10 @@ test "the default config parses" {
     let c = parse_config(default_config())?
     assert c.binds.len() > 30
 }
+
+test "password prompts float, and so does anything named" {
+    let c = parse_config("float pavu")?
+    assert c.floats_app("polkit-mate-authentication-agent-1")
+    assert c.floats_app("org.pulseaudio.pavucontrol")
+    assert !c.floats_app("foot")
+}

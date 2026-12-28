@@ -73,6 +73,8 @@ pub struct Config {
     monitors: Vec<Monitor>
     /// Workspace number to connector name.
     workspace_outputs: Map<u32, str>
+    /// Windows whose app id contains one of these start floating.
+    floats: Vec<str>
     follow_pointer: bool = true
     bar: bool = true
 }
@@ -83,7 +85,7 @@ pub struct BadLine {
 }
 
 pub fn Config.empty() -> Config {
-    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {} }
+    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"] }
 }
 
 pub fn Config.focused_border(c: Config) -> u32 {
@@ -92,6 +94,13 @@ pub fn Config.focused_border(c: Config) -> u32 {
 
 pub fn Config.unfocused_border(c: Config) -> u32 {
     c.border_unfocused ?? c.theme.surface
+}
+
+fn Config.floats_app(c: Config, app_id: str) -> bool {
+    for part in c.floats {
+        if app_id.contains(part) { return true }
+    }
+    false
 }
 
 fn parse_layout(s: str) -> Option<Layout> {
@@ -346,6 +355,10 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
         "monitor" => {
             let .Some(m) = parse_monitor(value) else { return false }
             c.monitors.push(m)
+        }
+        "float" => {
+            if value.is_empty() { return false }
+            c.floats.push(value.clone())
         }
         "workspace_output" => return assign_workspaces(mut c, value),
         "focus_follows_pointer" => {

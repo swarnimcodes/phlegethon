@@ -17,6 +17,8 @@ pub struct Theme {
     /// Pango font descriptions: a family, then a size in points.
     font: str = "Inter 11"
     mono_font: str = "JetBrains Mono 11"
+    /// The icon theme the launcher looks in first.
+    icon_theme: str = "Papirus-Dark"
 }
 
 /// Used for anything the theme file leaves out. `phlegethon --print-theme` writes it out.
@@ -38,6 +40,8 @@ accent #e0533c
 font Inter 11
 # Numbers, such as the workspaces and the clock.
 mono_font JetBrains Mono 11
+# Where the launcher looks for icons first; a folder name under /usr/share/icons.
+icon_theme Papirus-Dark
 "#
 }
 
@@ -57,6 +61,7 @@ pub fn parse_theme(src: str) -> Theme fails { BadLine } {
             "theme" => ok = use_palette(mut t, value),
             "font" => t.font = value.clone(),
             "mono_font" => t.mono_font = value.clone(),
+            "icon_theme" => t.icon_theme = value.clone(),
             "background" => if color is .Some(c) { t.background = c } else { ok = false },
             "surface" => if color is .Some(c) { t.surface = c } else { ok = false },
             "text" => if color is .Some(c) { t.text = c } else { ok = false },
