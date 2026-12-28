@@ -21,6 +21,9 @@ extern service Receive {
 const MSG_CMSG_CLOEXEC: i32 = 0x40000000
 const XKB_MODS_EFFECTIVE: i32 = 8
 
+/// The pause between frames of the fade, in nanoseconds.
+const FRAME: u64 = 16_000_000
+
 // Client object ids, in the order the objects are created.
 const L_REGISTRY: u32 = 2
 const L_SYNC: u32 = 3
@@ -44,6 +47,9 @@ struct Client {
     have_input: bool = false
     configured: bool = false
     dirty: bool = true
+    /// When the first frame was drawn, or zero before it, and whether the fade is over.
+    shown_at: u64 = 0
+    settled: bool = false
     flip: bool = false
     x: i32 = 0
     y: i32 = 0
@@ -294,7 +300,11 @@ fn launch(fd: std.os.Fd) needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys
     while !l.done {
         if c.configured && c.dirty {
             let offset = if c.flip { frame.to_u32().to_u64() } else { 0 }
-            paint_launcher(memory, offset, l, theme, mut icons, dirs)
+            let opacity = if c.shown_at == 0 { 0.0 } else { fade_at(std.sys.Clock.now() - c.shown_at) }
+            paint_launcher(memory, offset, l, opacity, theme, mut icons, dirs)
+            // Timed from after the first frame, which also loads the icons.
+            if c.shown_at == 0 { c.shown_at = std.sys.Clock.now() }
+            c.settled = opacity >= 1.0
             let attach = begin_msg(mut out, L_SURFACE, 1)
             put_u32(mut out, L_BUFFER + if c.flip { 1 } else { 0 })
             put_i32(mut out, 0)
@@ -312,8 +322,17 @@ fn launch(fd: std.os.Fd) needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys
         }
         flush(fd, mut out)?
         let now = std.sys.Clock.now()
-        let wait: Option<u64> = if c.held == 0 { .None } else { .Some(if c.next_repeat > now { c.next_repeat - now } else { 0 }) }
+        let animating = c.shown_at != 0 && !c.settled
+        let repeat = if c.next_repeat > now { c.next_repeat - now } else { 0 }
+        let wait: Option<u64> = if animating {
+            .Some(if c.held == 0 { FRAME } else { std.num.min(repeat, FRAME) })
+        } else if c.held != 0 {
+            .Some(repeat)
+        } else {
+            .None
+        }
         if std.sys.Poll.wait(mut poller, mut events, wait)? == 0 {
+            if animating { c.dirty = true }
             if c.held != 0 && std.sys.Clock.now() >= c.next_repeat {
                 press(c, mut l, c.held)
                 c.dirty = true

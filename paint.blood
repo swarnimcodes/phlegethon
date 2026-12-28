@@ -111,6 +111,9 @@ extern service Shapes {
     fn arc(context: u64, x: f64, y: f64, radius: f64, from: f64, to: f64) = "cairo_arc"
     fn new_path(context: u64) = "cairo_new_path"
     fn close_path(context: u64) = "cairo_close_path"
+    fn push_group(context: u64) = "cairo_push_group"
+    fn pop_group(context: u64) = "cairo_pop_group_to_source"
+    fn paint_alpha(context: u64, alpha: f64) = "cairo_paint_with_alpha"
 }
 
 const ARGB32: i32 = 0
@@ -151,11 +154,15 @@ fn resized(font: str, extra: u64) -> str {
 }
 
 /// Draws the launcher and writes premultiplied ARGB pixels into `memory` at `offset`.
-fn paint_launcher(memory: i32, offset: u64, l: Launcher, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Shapes, Sys, std.sys.Fs } {
+/// Below full `opacity` the panel is faded and sits a little low, so that it rises into place.
+fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Shapes, Sys, std.sys.Fs } {
     let width = Launcher.width()
     let height = Launcher.height()
     let surface = Gfx.surface_new(ARGB32, width, height)
     let context = Gfx.context_new(surface)
+
+    Images.translate(context, 0.0, (1.0 - opacity) * 10.0)
+    Shapes.push_group(context)
 
     let rows = std.num.min(std.num.max(l.hits.len(), 1), ROWS).to_u32().to_i32()
     let panel_h = INPUT_H + rows * ROW_H + FOOT
@@ -229,6 +236,9 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, theme: Theme, mut icons
         let (_, h) = set_text(layout, normal, l.apps[i].name, SHADOW + PANEL_W - 22 - dw - 16 - name_x)
         show_at(context, layout, name_x, y + (ROW_H - h) / 2, ink)
     }
+
+    Shapes.pop_group(context)
+    Shapes.paint_alpha(context, opacity)
 
     Gfx.surface_flush(surface)
     let size = (width * height * 4).to_u32().to_u64()

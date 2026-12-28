@@ -80,3 +80,10 @@ test "apps launched more often come first, within their kind of match" {
     l.key(0, "bare", false)
     assert top(l) == "Barefoot"
 }
+
+test "the fade starts clear and ends solid" {
+    assert fade_at(0) == 0.0
+    assert fade_at(FADE / 2) > 0.5
+    assert fade_at(FADE) == 1.0
+    assert fade_at(FADE * 9) == 1.0
+}

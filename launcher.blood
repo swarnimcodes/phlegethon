@@ -18,6 +18,16 @@ const KEY_DOWN: u32 = 0xff54
 const KEY_KEYPAD_ENTER: u32 = 0xff8d
 const KEY_BACKTAB: u32 = 0xfe20
 
+/// How long the panel takes to appear, in nanoseconds.
+pub const FADE: u64 = 130_000_000
+
+/// Opacity from 0 to 1 after `elapsed` nanoseconds, quick at first and settling gently.
+pub fn fade_at(elapsed: u64) -> f64 {
+    if elapsed >= FADE { return 1.0 }
+    let left = 1.0 - elapsed.to_f64() / FADE.to_f64()
+    1.0 - left * left * left
+}
+
 pub struct Launcher {
     apps: Vec<App>
     /// Launch counts by app name.
