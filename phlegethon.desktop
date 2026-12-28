@@ -1,5 +1,6 @@
 [Desktop Entry]
 Name=Phlegethon
 Comment=River with the phlegethon window manager
-Exec=river -c phlegethon
+Exec=river -c /usr/local/bin/phlegethon
 Type=Application
+DesktopNames=river

@@ -27,7 +27,7 @@ are Inter and JetBrains Mono.
 ```sh
 blood test
 blood build phlegethon.main -o phlegethon
-install -Dm755 phlegethon ~/.local/bin/phlegethon
+sudo install -Dm755 phlegethon /usr/local/bin/phlegethon
 ```
 
 ## Run
@@ -39,7 +39,9 @@ river -c phlegethon
 From a TTY this is a full session. Inside another Wayland desktop river opens in a window, though
 the host desktop keeps any Super shortcuts it has claimed.
 
-For a display manager, copy `phlegethon.desktop` to `/usr/share/wayland-sessions/`.
+For a display manager, copy `phlegethon.desktop` to `/usr/share/wayland-sessions/`. It expects
+the binary at `/usr/local/bin/phlegethon`. Remove any older copy in `~/.local/bin`, which would
+shadow it on your `PATH`.
 
 ## Configure
 
