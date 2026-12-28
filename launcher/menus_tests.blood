@@ -59,3 +59,57 @@ test "power profiles list what the machine offers and mark the current one" {
     let rows = power_rows(list, "balanced\n")
     assert labels(rows) == ["Performance|", "Balanced|✓"]
 }
+
+fn past(id: u32, app: str, summary: str, day: str) -> Past {
+    Past { id, day: day.clone(), time: "09:30", app: app.clone(), desktop: "", picture: "", summary: summary.clone(), body: "hello there" }
+}
+
+fn sample_center() -> Launcher {
+    Launcher.center([past(1, "Chat", "older", "27 Dec"), past(2, "Mail", "report", "28 Dec"), past(3, "Chat", "newer", "28 Dec")], "28 Dec")
+}
+
+test "several from one application share a row, the latest heard from first" {
+    let l = sample_center()
+    assert l.rows.len() == 3 && l.selected == 1
+    assert l.rows[0].detail == "3"
+    assert l.rows[1].title == "Chat" && l.rows[1].detail == "2  ▸" && l.rows[1].note == "newer · hello there"
+    assert l.rows[2].title == "report" && l.rows[2].note == "Mail · hello there"
+}
+
+test "a group opens by Return or Right and closes from inside" {
+    let l = sample_center()
+    l.choose()
+    assert !l.done && l.rows.len() == 5 && l.selected == 1
+    assert l.rows[2].title == "newer" && l.rows[2].child && l.rows[2].detail == "09:30"
+    assert l.rows[3].title == "older" && l.rows[3].detail == "27 Dec"
+    l.key(0xff54, "", false)
+    l.key(0xff54, "", false)
+    l.key(0xff51, "", false)
+    assert l.rows.len() == 3 && l.selected == 1
+    l.key(0xff53, "", false)
+    assert l.rows.len() == 5
+}
+
+test "removing takes one, or the whole group from its row" {
+    let l = sample_center()
+    l.choose()
+    l.key(0xff54, "", false)
+    l.forget_selected()
+    assert l.forgotten == [3u32]
+    // One left, so it is a row of its own again, where the group was.
+    assert l.rows.len() == 3 && l.rows[1].title == "older" && l.rows[2].title == "report"
+    let both = sample_center()
+    both.forget_selected()
+    assert both.forgotten.len() == 2 && both.rows.len() == 2 && both.rows[0].detail == "1"
+    both.forget_selected()
+    assert both.rows.len() == 1 && both.rows[0].title == "No notifications"
+}
+
+test "a search lists each match by itself and cannot clear everything" {
+    let l = sample_center()
+    l.key(0, "chat", false)
+    assert l.rows.len() == 2 && l.rows[0].title == "newer" && l.selected == 0
+    for r in l.rows {
+        assert !r.child && r.group.is_empty()
+    }
+}

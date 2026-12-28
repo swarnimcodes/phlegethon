@@ -171,8 +171,8 @@ fn screen_event(mut s: Screen, mut d: Daemon, m: Msg, mut out: std.bytes.Bytes, 
             }
             match touch_at(s.cards, s.x, s.y) {
                 .Nothing => {}
-                .Body { id, opens } => if button == BUTTON_LEFT && opens {
-                    d.invoke(id, "default", mut bus)
+                .Body { id, .. } => if button == BUTTON_LEFT {
+                    d.open(id, mut bus)
                 } else {
                     d.close(id, DISMISSED, mut bus)
                 },
@@ -199,7 +199,7 @@ fn Screen.release(mut s: Screen, mut d: Daemon) needs { std.sys.Clock } {
 
 /// Serves until the bus or the display goes away, the config turns notifications off, or this
 /// program is replaced by a newer build.
-fn serve_notices(bus_fd: std.os.Fd, fd: std.os.Fd, display: str) needs { Gfx, Images, Pixels, Shapes, Sys, Wrap, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+fn serve_notices(bus_fd: std.os.Fd, fd: std.os.Fd, display: str) needs { Gfx, Images, Jpeg, Pixels, Shapes, Sys, Wrap, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
     let rx = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
     let memory = open_screen(fd, mut rx, mut out)?
@@ -219,7 +219,10 @@ fn serve_notices(bus_fd: std.os.Fd, fd: std.os.Fd, display: str) needs { Gfx, Im
     let icons: Map<str, u64> = Map.new()
     let dirs = data_dirs()
     let frame = (NOTICE_W * NOTICE_H * 4).to_u32().to_u64()
+    let record = runtime_path("notices")
+    if record is .Some(path) { d.restore(std.sys.Fs.read_text(path) ?? "") }
     loop {
+        stamp(mut d)
         let next = d.tick(std.sys.Clock.now(), mut bus)
         if d.changed {
             if d.notices.is_empty() {
@@ -249,7 +252,18 @@ fn serve_notices(bus_fd: std.os.Fd, fd: std.os.Fd, display: str) needs { Gfx, Im
             }
         }
         flush(fd, mut out)?
+        // Written before the replies go, so that whoever asked for a change can read it.
+        if d.history_changed && record is .Some(path) {
+            if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(history_text(d.history)).view_of())).is_err() {
+                std.sys.Stdio.eprintln("phlegethon: cannot write $path")
+            }
+            d.history_changed = false
+        }
         flush(bus_fd, mut bus)?
+        for sender in d.raise {
+            ask_for_window(sender, dirs)
+        }
+        d.raise = []
 
         let now = std.sys.Clock.now()
         let wait = if s.hovering == 0 && next is .Some(t) { std.num.min(if t > now { t - now } else { 0 }, IDLE_CHECK) } else { IDLE_CHECK }
@@ -258,12 +272,17 @@ fn serve_notices(bus_fd: std.os.Fd, fd: std.os.Fd, display: str) needs { Gfx, Im
             // next session's notifications.
             if !display.is_empty() && !(std.sys.Fs.exists(display) ?? true) { break }
             if (std.sys.Fs.read_link("/proc/self/exe") ?? "").ends_with(" (deleted)") { break }
-            if wait == IDLE_CHECK && !load_config().notifications { break }
+            if wait == IDLE_CHECK && !load_config().notifications {
+                // Without a daemon there is no history to offer.
+                if record is .Some(path) { let _ = (try std.sys.Fs.remove(path)).is_ok() }
+                break
+            }
             continue
         }
         for event in events {
             if event.token.raw == 1 {
                 receive(bus_fd, mut bus_rx)?
+                stamp(mut d)
                 while next_bus_msg(mut bus_rx) is .Some(m) {
                     d.handle(m, mut bus)
                 }
@@ -278,7 +297,17 @@ fn serve_notices(bus_fd: std.os.Fd, fd: std.os.Fd, display: str) needs { Gfx, Im
     let _ = Sys.close(memory)
 }
 
-fn run_notify() needs { Gfx, Images, Pixels, Shapes, Sys, Wrap, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
+/// Tells the daemon the date and time, for what it remembers.
+fn stamp(mut d: Daemon) needs { std.sys.Clock } {
+    if (try std.time.local(std.sys.Clock.wall())).ok() is .Some(now) {
+        let date: u8 = now.date.day
+        let month = std.time.month_short(now.date.month)
+        d.day = "$date $month"
+        d.time = "${two_digits(now.time.hour)}:${two_digits(now.time.minute)}"
+    }
+}
+
+fn run_notify() needs { Gfx, Images, Jpeg, Pixels, Shapes, Sys, Wrap, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
     if !load_config().notifications { return }
     let .Some(path) = runtime_path("notify") else { return }
     // A daemon being replaced holds the lock for a few seconds more.

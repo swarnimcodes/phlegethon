@@ -2,7 +2,7 @@
 namespace phlegethon
 
 /// Draws `ops` and writes the premultiplied ARGB8888 pixels into the shared memory `memory` at `offset`.
-fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Pixels, Shapes, Strokes, Sys, std.sys.Fs } {
+fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Jpeg, Pixels, Shapes, Strokes, Sys, std.sys.Fs } {
     let surface = Gfx.surface_new(ARGB32, width, height)
     let context = Gfx.context_new(surface)
     sharpen(context)
@@ -65,7 +65,7 @@ extern service Strokes {
 }
 
 /// A 16 pixel status icon for the bar, sharing its shapes with the level popup.
-fn draw_glyph(context: u64, glyph: Glyph, level: i32, x: i32, y: i32, color: u32, faint: u32) needs { Gfx, Images, Shapes, Strokes } {
+fn draw_glyph(context: u64, glyph: Glyph, level: i32, x: i32, y: i32, color: u32, faint: u32) needs { Gfx, Images, Jpeg, Shapes, Strokes } {
     Images.save(context)
     Images.translate(context, x.to_f64(), y.to_f64())
     Strokes.scale(context, 2.0 / 3.0, 2.0 / 3.0)
@@ -76,6 +76,23 @@ fn draw_glyph(context: u64, glyph: Glyph, level: i32, x: i32, y: i32, color: u32
         .Muted => draw_symbol(context, .Volume, 0, true, 0.0, 0.0, ink),
         .Battery => draw_symbol(context, .Unplugged, percent, false, 0.0, 0.0, ink),
         .Bolt => draw_symbol(context, .Charging, 0, false, 0.0, 0.0, ink),
+        .Bell => {
+            Strokes.width(context, 2.0)
+            Strokes.cap(context, 1)
+            set_rgb(context, color)
+            // The dome, its flared rim and the clapper below.
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 10.0, 6.0, 2.0 * HALF_PI, 4.0 * HALF_PI)
+            Strokes.line_to(context, 18.0, 15.0)
+            Strokes.line_to(context, 20.0, 17.5)
+            Strokes.line_to(context, 4.0, 17.5)
+            Strokes.line_to(context, 6.0, 15.0)
+            Shapes.close_path(context)
+            Strokes.stroke(context)
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 19.5, 2.2, 0.0, 2.0 * HALF_PI)
+            Gfx.fill(context)
+        }
         .Wifi => {
             Strokes.width(context, 2.4)
             Strokes.cap(context, 1)
@@ -115,7 +132,7 @@ extern service Pixels {
 }
 
 /// An application's tray icon, 16 pixels square: a named icon, or the image it sent.
-fn draw_app_icon(context: u64, icon: TrayIcon, x: i32, y: i32, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Pixels, Shapes, std.sys.Fs } {
+fn draw_app_icon(context: u64, icon: TrayIcon, x: i32, y: i32, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Jpeg, Pixels, Shapes, std.sys.Fs } {
     let surface: u64 = 0
     let width: u32 = ICON.to_u32()
     let height: u32 = ICON.to_u32()

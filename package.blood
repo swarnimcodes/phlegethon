@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "phlegethon.main"
     ffi: Ffi {
-        symbols: ["memfd_create", "ftruncate", "pwrite", "close", "sendmsg", "memmove", "recvmsg", "pread", "xkb_*", "cairo_*", "pango_*", "rsvg_*", "g_object_unref"]
-        linux: Link { libs: ["pangocairo-1.0", "pango-1.0", "cairo", "gobject-2.0", "xkbcommon", "rsvg-2"] }
+        symbols: ["memfd_create", "ftruncate", "pwrite", "close", "sendmsg", "memmove", "recvmsg", "pread", "xkb_*", "cairo_*", "pango_*", "rsvg_*", "tj*", "g_object_unref"]
+        linux: Link { libs: ["pangocairo-1.0", "pango-1.0", "cairo", "gobject-2.0", "xkbcommon", "rsvg-2", "turbojpeg"] }
     }
 }

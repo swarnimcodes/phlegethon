@@ -4,7 +4,7 @@ A window manager for the [river](https://codeberg.org/river/river) Wayland compo
 [Blood](https://github.com/anomalyco/blood) and inspired by [rhine](https://codeberg.org/Sivecano/rhine).
 
 It speaks the Wayland wire protocol itself: no libwayland and no C shim. The only libraries
-beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon for the launcher's keyboard.
+beyond Blood's standard library are Cairo and Pango for drawing libjpeg-turbo for JPEG pictures and xkbcommon for the launcher's keyboard.
 
 ## Features
 
@@ -21,13 +21,15 @@ beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon fo
 - A popup when the charger is plugged in or out
 - Applications follow the dark preference, GTK theme and fonts, through the settings portal
 - Notification popups in your theme, with images, buttons, progress bars and replacement; `notifications false` leaves them to another daemon
+- Clicking a notification brings its application's window forward, switching workspace if needed
+- A notification center, from the bell on the bar: what you missed, grouped by application and searchable, for the length of the session
 - Power profiles from the battery icon (through `power-profiles-daemon`)
 - Touchpad scroll direction and tap to click; mouse settings are left alone
 - Restarts in place: windows, layouts and workspaces stay as they were
 
 ## Build
 
-Needs Linux, river 0.4 or newer, Clang 16+, Blood 0.0.25, Cairo, Pango, librsvg and xkbcommon. The default fonts
+Needs Linux, river 0.4 or newer, Clang 16+, Blood 0.0.25, Cairo, Pango, librsvg, libjpeg-turbo and xkbcommon. The default fonts
 are Inter and JetBrains Mono.
 
 ```sh
@@ -94,6 +96,7 @@ Default keys (the config file is the full list):
 | Keys | Action |
 |---|---|
 | Super+Return / Super+D | `foot` / launcher |
+| Super+N | notification center (Return opens, Right/Left expand and collapse, Delete or right click removes) |
 | Super+Shift+D | `fuzzel` |
 | Super+Q | close window |
 | Super+H J K L | focus left, down, up, right (add Shift to move) |
@@ -142,8 +145,7 @@ The window manager's logic is kept apart from its I/O, so the tests drive it wit
 
 ## Not done
 
-- No notification history or do-not-disturb; clicking a notification does not raise its application
-- JPEG images in notifications are not shown
+- No do-not-disturb; history does not keep images sent as raw pixels, and ends with the session
 - No IPC, window rules, animations or pinned windows
 - The bar is drawn at scale 1
 - Interactive resize always drags the bottom-right corner

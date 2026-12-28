@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 @AGENTS.md
 
-phlegethon is a window manager for the river Wayland compositor (0.4+), written in Blood 0.0.25. It speaks the Wayland wire protocol itself: no libwayland and no C shim. Beyond Blood's standard library it calls only the libc functions in `wayland/system.blood`, Cairo, Pango and librsvg in `draw/`, and libxkbcommon in `launcher/client.blood`; every symbol and library must also be listed under `ffi` in `package.blood`. `README.md` covers features, default keys and known gaps.
+phlegethon is a window manager for the river Wayland compositor (0.4+), written in Blood 0.0.25. It speaks the Wayland wire protocol itself: no libwayland and no C shim. Beyond Blood's standard library it calls only the libc functions in `wayland/system.blood`, Cairo, Pango, librsvg and libjpeg-turbo in `draw/`, and libxkbcommon in `launcher/client.blood`; every symbol and library must also be listed under `ffi` in `package.blood`. `README.md` covers features, default keys and known gaps.
 
 ## Commands
 
@@ -71,7 +71,9 @@ The window manager binds `wl_seat` only for hovering, scrolling and tray clicks 
 
 ### Notifications
 
-`phlegethon --notify` is a separate process serving `org.freedesktop.Notifications`: `notify/notice.blood` holds the rules, `notify/card.blood` cleans text and images and hit-tests, `draw/paint_notice.blood` draws one fixed-size layer surface whose input region is the cards. The window manager queues it in `wm.startup`, because a layer surface made before river's first reply is closed. Test it in a nested river under `dbus-run-session`, never on the session bus, and stop only processes by id: a name pattern such as `phlegethon --restarted` also matches the running session.
+`phlegethon --notify` is a separate process serving `org.freedesktop.Notifications`: `notify/notice.blood` holds the rules, `notify/card.blood` cleans text and images and hit-tests, `draw/paint_notice.blood` draws one fixed-size layer surface whose input region is the cards. The window manager queues it in `wm.startup`, because a layer surface made before river's first reply is closed. What expires unanswered goes to `notify/history.blood`, written to `phlegethon-<display>.notices`; the bar counts the unread ones, and the center (`--menu notifications`, a launcher panel) reads the file and changes it only by calling the daemon (`org.phlegethon.Notifications`). River gives applications no way to raise a window, so opening one sends its names to the window manager's `phlegethon-<display>.focus` socket (`app/focus.blood`, `wm/activate.blood`).
+
+Test it in a nested river under `dbus-run-session` (with `WLR_BACKENDS=headless`, since a hidden nested window never draws), never on the session bus, and stop only processes by id: a name pattern such as `phlegethon --restarted` also matches the running session.
 
 ### Model
 

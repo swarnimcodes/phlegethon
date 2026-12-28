@@ -34,7 +34,7 @@ fn weighted(font: str) -> str {
 
 /// The image for a card and whether the caller must free it: what was sent, then a file or a named
 /// icon, then the application's own name. Files are read afresh, as programs reuse their names.
-fn card_picture(notice: Notice, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) -> (u64, i32, i32, bool) needs { Gfx, Images, Pixels, std.sys.Fs } {
+fn card_picture(notice: Notice, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) -> (u64, i32, i32, bool) needs { Gfx, Images, Jpeg, Pixels, std.sys.Fs } {
     if !notice.pixels.is_empty() {
         let surface = Gfx.surface_new(ARGB32, notice.width.to_i32(), notice.height.to_i32())
         let _ = Pixels.copy(Gfx.surface_data(surface), notice.pixels.view_of(), notice.pixels.len())
@@ -57,7 +57,7 @@ fn card_picture(notice: Notice, theme: Theme, mut icons: Map<str, u64>, data_dir
 
 /// Draws the cards, newest at the top, writes the pixels into `memory` at `offset` and answers
 /// where each landed. Cards that would not fit are left for later.
-fn paint_notices(memory: i32, offset: u64, notices: Vec<Notice>, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) -> Vec<Card> needs { Gfx, Images, Pixels, Shapes, Sys, Wrap, std.sys.Fs } {
+fn paint_notices(memory: i32, offset: u64, notices: Vec<Notice>, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) -> Vec<Card> needs { Gfx, Images, Jpeg, Pixels, Shapes, Sys, Wrap, std.sys.Fs } {
     let surface = Gfx.surface_new(ARGB32, NOTICE_W, NOTICE_H)
     let context = Gfx.context_new(surface)
     sharpen(context)

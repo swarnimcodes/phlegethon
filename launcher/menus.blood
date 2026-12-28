@@ -214,3 +214,77 @@ pub fn power_rows(list: str, current: str) -> Vec<Row> {
     if rows.is_empty() { rows.push(Row { title: "Power profiles are not available", detail: "", icon: "", act: .Complete("") }) }
     rows
 }
+
+/// What notifications are grouped under.
+fn group_name(p: Past) -> str {
+    if !p.app.is_empty() { p.app.clone() } else if !p.desktop.is_empty() { p.desktop.clone() } else { "Other" }
+}
+
+/// The applications in the order their rows go: the one heard from last comes first.
+pub fn group_order(history: Vec<Past>) -> Vec<str> {
+    let order: Vec<str> = []
+    let n = history.len()
+    for i in 0..n {
+        let name = group_name(history[n - 1 - i])
+        if !order.contains(name) { order.push(name) }
+    }
+    order
+}
+
+/// One remembered notification as a row. Under its application's heading it does not repeat the name.
+fn notice_row(p: Past, today: str, child: bool) -> Row {
+    let app = if p.app == "notify-send" { "" } else { p.app.clone() }
+    let note = if app.is_empty() || child { p.body.clone() } else if p.body.is_empty() { app.clone() } else { "$app · ${p.body}" }
+    let picture = picture_path(p.picture)
+    let icon = if !picture.is_empty() { picture } else if !p.desktop.is_empty() { p.desktop.clone() } else { app.lower() }
+    let detail = if p.day == today { p.time.clone() } else { p.day.clone() }
+    Row { title: p.summary.clone(), note, past: p.id, spare: app.lower(), child, detail, icon, act: .Open(Sender { app: p.app.clone(), desktop: p.desktop.clone() }, p.id) }
+}
+
+/// The notification center: everything missed, under a row that clears it. An application with
+/// several has one row, which opens into them if its name is in `expanded`. Applications go in
+/// `order`, so that removing a notification does not move rows about. A search lists every match by itself. `today` is the date as the history
+/// writes it; older entries show their date instead of a time.
+pub fn notice_rows(history: Vec<Past>, today: str, order: Vec<str>, expanded: Vec<str>, query: str) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let n = history.len()
+    if n == 0 {
+        rows.push(Row { title: "No notifications", detail: "", icon: "", glyph: .Some(.Bell), act: .Complete("") })
+        return rows
+    }
+    let newest: Vec<Past> = []
+    for i in 0..n {
+        newest.push(history[n - 1 - i].clone())
+    }
+    let wanted = lower(query)
+    if !wanted.is_empty() {
+        // Return after a search must never clear everything, so that row is left out.
+        for p in newest {
+            if lower("${p.app}\n${p.summary}\n${p.body}").contains(wanted) { rows.push(notice_row(p, today, false)) }
+        }
+        return rows
+    }
+    rows.push(Row { title: "Clear all", detail: "$n", icon: "", glyph: .Some(.Bell), marked: true, act: .ClearNotices })
+    for name in order {
+        let members: Vec<Past> = []
+        for q in newest {
+            if group_name(q) == name { members.push(q.clone()) }
+        }
+        if members.is_empty() { continue }
+        let p = members[0].clone()
+        if members.len() == 1 {
+            rows.push(notice_row(p, today, false))
+            continue
+        }
+        let open = expanded.contains(name)
+        let latest = notice_row(p, today, false)
+        let mark = if open { "▾" } else { "▸" }
+        let note = if open { "${members.len()} notifications" } else if p.body.is_empty() { p.summary.clone() } else { "${p.summary} · ${p.body}" }
+        rows.push(Row { title: name.clone(), note, group: name.clone(), detail: "${members.len()}  $mark", icon: latest.icon.clone(), spare: latest.spare.clone(), act: .Toggle(name.clone()) })
+        if !open { continue }
+        for q in members {
+            rows.push(notice_row(q, today, true))
+        }
+    }
+    rows
+}

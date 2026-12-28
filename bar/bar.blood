@@ -39,6 +39,7 @@ pub enum Glyph {
     Muted
     Battery
     Bolt
+    Bell
 }
 
 pub enum ShmJob {
@@ -201,12 +202,20 @@ fn Wm.status_ops(wm: Wm, mut ops: Vec<DrawOp>, slot: Slot, at: i32, fg: u32, mut
         }),
         .Volume => (if wm.status.muted { .Muted } else { .Speaker }, 0, if wm.status.muted { muted } else { fg }),
         .Battery => if wm.status.charging { (.Bolt, 0, accent) } else { (.Battery, wm.status.battery, fg) },
+        .Notices => (.Bell, wm.status.notices, if wm.status.notices > 0 { accent } else { fg }),
         .Tray(_) => return,
     }
     ops.push(.Icon { x: at + 5, glyph, level, color, faint })
     let number = match slot.module {
         .Volume => wm.status.volume,
         .Battery => wm.status.battery,
+        // How many are waiting, if any.
+        .Notices => if wm.status.notices > 0 {
+            ops.push(.Label { x: at + 22, w: slot.w - 24, text: "${wm.status.notices}", color })
+            return
+        } else {
+            return
+        },
         _ => return,
     }
     ops.push(.Label { x: at + 24, w: slot.w - 24, text: "$number%", color })
@@ -342,6 +351,7 @@ fn Wm.click_module(mut wm: Wm, module: Module) {
         .Bluetooth => "bluetooth",
         .Volume => "volume",
         .Battery => "battery",
+        .Notices => "notifications",
         // Tray icons care which button was used, so the pointer handles them.
         .Tray(_) => return,
     }

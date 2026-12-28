@@ -1,0 +1,79 @@
+/// Asking the window manager for an application's window, over a socket only this user can use.
+namespace phlegethon
+
+/// The names a sender's windows may go by: its desktop file, that file's window class, and
+/// what it calls itself.
+fn window_names(sender: Sender, data_dirs: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    if !sender.desktop.is_empty() && !sender.desktop.contains("/") {
+        for dir in data_dirs {
+            let file = std.sys.Fs.read_text("$dir/applications/${sender.desktop}.desktop") ?? ""
+            for line in file.split("\n") {
+                if !line.starts_with("StartupWMClass=") { continue }
+                let class: str = line[15..]
+                names.push(class.trim().clone())
+            }
+            if !names.is_empty() { break }
+        }
+        names.push(sender.desktop.clone())
+    }
+    if !sender.app.is_empty() { names.push(sender.app.clone()) }
+    names
+}
+
+fn ask_for_window(sender: Sender, data_dirs: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    let names = window_names(sender, data_dirs)
+    if names.is_empty() { return }
+    let .Some(path) = runtime_path("focus") else { return }
+    try {
+        let fd = std.sys.Unix.connect(path)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str(std.text.join(names, "\n")).view_of())?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("phlegethon: cannot reach the window manager"),
+    }
+}
+
+/// Reads one request and answers the names in it.
+fn take_request(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    let names: Vec<str> = []
+    try {
+        let fd = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        // A caller that sends nothing must not stall the window manager.
+        let poller = std.sys.Poll.open()?
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        if std.sys.Poll.wait(mut poller, mut events, .Some(100_000_000))? > 0 {
+            let got = std.bytes.Bytes.new()
+            let _ = std.sys.Net.recv_upto(fd, mut got, 4096)?
+            for line in std.text.from_utf8_lossy(got.view_of()).split("\n") {
+                if !line.is_empty() { names.push(line.clone()) }
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("phlegethon: cannot read a focus request"),
+    }
+    names
+}
+
+/// Listens for requests, replacing the socket an earlier run left.
+fn focus_socket() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix } {
+    let .Some(path) = runtime_path("focus") else { return .None }
+    let _ = (try std.sys.Fs.remove(path)).is_ok()
+    try {
+        .Some(std.sys.Unix.listen_with_mode(path, 4, 0o600)?)
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("phlegethon: cannot listen at $path")
+            .None
+        }
+    }
+}
+
+fn close_socket(move socket: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move socket {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => {}
+    }
+}

@@ -1,0 +1,45 @@
+/// Bringing an application's window forward when its notification is opened. No I/O.
+namespace phlegethon
+
+/// Whether a window with this `app_id` belongs to an application called `name`: the same word,
+/// ignoring case, spaces and a reverse-domain prefix.
+pub fn app_matches(app_id: str, name: str) -> bool {
+    let id = lower(app_id)
+    let wanted = lower(name).replace(" ", "-")
+    if id.is_empty() || wanted.is_empty() { return false }
+    id == wanted || last_part(id) == wanted || id == last_part(wanted)
+}
+
+/// What follows the last full stop, as `firefox` in `org.mozilla.firefox`.
+fn last_part(name: str) -> str {
+    let parts = name.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+/// Shows and focuses the window of the first of `names` that has one, preferring the one used
+/// most recently. Answers whether there was any.
+pub fn Wm.activate(mut wm: Wm, names: Vec<str>, mut out: std.bytes.Bytes) -> bool {
+    let found: u32 = 0
+    for name in names {
+        for id in wm.history {
+            if wm.window_index(id) is .Some(i) {
+                if app_matches(wm.windows[i].app_id, name) { found = id }
+            }
+        }
+        if found != 0 { break }
+    }
+    let .Some(at) = wm.window_index(found) else { return false }
+    let ws = wm.windows[at].ws
+    // Another window covering the whole screen would hide it.
+    for w in mut wm.windows {
+        if w.ws == ws && w.id != found { w.fullscreen = false }
+    }
+    wm.view(ws)
+    wm.focus(found)
+    // Told again even if it had the focus, and a new sequence asked for.
+    for s in mut wm.seats {
+        s.focus_sent = RESEND
+    }
+    send0(mut out, wm.manager, 3)
+    true
+}

@@ -51,6 +51,10 @@ pub struct Notice {
     opens: bool = false
     /// 0 low, 1 normal, 2 critical.
     urgency: u64 = 1
+    /// The sender's desktop file, without the extension, if it named one.
+    desktop: str = ""
+    /// Not to be remembered once gone.
+    transient: bool = false
     /// From 0 to 100, or negative for no bar.
     progress: i32 = -1
     /// A later notification with the same tag takes this one's place.
@@ -70,9 +74,17 @@ pub struct Daemon {
     serial: u32 = 0
     /// Set when the screen no longer matches.
     changed: bool = false
+    /// What was missed, oldest first, and whether that has changed since it was written down.
+    history: Vec<Past>
+    history_changed: bool = true
+    /// The date and time now, as history shows them.
+    day: str = ""
+    time: str = ""
+    /// Senders whose windows the user asked for.
+    raise: Vec<Sender>
 }
 
-pub fn Daemon.new() -> Daemon { Daemon { notices: [] } }
+pub fn Daemon.new() -> Daemon { Daemon { notices: [], history: [], raise: [] } }
 
 fn Daemon.send(mut d: Daemon, move m: BusMsg, mut out: std.bytes.Bytes) {
     d.serial += 1
@@ -107,7 +119,9 @@ fn Daemon.index_of(d: Daemon, id: u32) -> Option<u64> {
 }
 
 pub fn Daemon.close(mut d: Daemon, id: u32, reason: u32, mut out: std.bytes.Bytes) {
-    if d.index_of(id).is_none() { return }
+    let .Some(at) = d.index_of(id) else { return }
+    // What the user never answered is kept; what they or the sender took away is not.
+    if reason == EXPIRED || reason == DROPPED { d.remember(d.notices[at].clone()) }
     d.notices.retain { n => n.id != id }
     d.changed = true
     d.signal("NotificationClosed", "uu", [.Num(id.to_u64()), .Num(reason.to_u64())], mut out)
@@ -125,6 +139,17 @@ pub fn Daemon.invoke(mut d: Daemon, id: u32, key: str, mut out: std.bytes.Bytes)
     let resident = d.notices[at].resident
     d.signal("ActionInvoked", "us", [.Num(id.to_u64()), .Text(key.clone())], mut out)
     if !resident { d.close(id, DISMISSED, mut out) }
+}
+
+/// The user clicked the card itself: its sender is told, if it wants to be, and asked for.
+pub fn Daemon.open(mut d: Daemon, id: u32, mut out: std.bytes.Bytes) {
+    let .Some(at) = d.index_of(id) else { return }
+    d.raise.push(Sender { app: d.notices[at].app.clone(), desktop: d.notices[at].desktop.clone() })
+    if d.notices[at].opens {
+        d.invoke(id, "default", mut out)
+    } else {
+        d.close(id, DISMISSED, mut out)
+    }
 }
 
 /// The cards to show, newest first.
@@ -207,6 +232,8 @@ fn read_notice(body: Vec<Val>) -> Notice {
         n.progress = std.num.min(std.num.max(value, 0), 100)
     }
     if hint(hints, "resident") is .Some(v) { n.resident = v.number() != 0 }
+    if hint(hints, "transient") is .Some(v) { n.transient = v.number() != 0 }
+    n.desktop = clean_text(hint_text(hints, "desktop-entry"), 100, false)
     n.tag = hint_text(hints, "x-canonical-private-synchronous")
     if n.tag.is_empty() { n.tag = hint_text(hints, "x-dunst-stack-tag") }
 
@@ -267,6 +294,8 @@ fn Daemon.notify(mut d: Daemon, m: BusMsg, mut out: std.bytes.Bytes) {
         d.notices.push(n.clone())
     }
     d.changed = true
+    // A newer word on the same matter makes the remembered one stale.
+    d.forget(id)
     d.reply(m, "u", [.Num(id.to_u64())], mut out)
     while d.notices.len() > MAX_KEPT {
         d.close(d.notices[0].id, DROPPED, mut out)
@@ -276,7 +305,9 @@ fn Daemon.notify(mut d: Daemon, m: BusMsg, mut out: std.bytes.Bytes) {
 /// Answers one message from the bus.
 pub fn Daemon.handle(mut d: Daemon, m: BusMsg, mut out: std.bytes.Bytes) {
     if m.kind != CALL { return }
-    if m.member == "Notify" && m.signature == "susssasa{sv}i" && m.body.len() == 8 {
+    if m.interface == CENTER {
+        d.center_call(m, mut out)
+    } else if m.member == "Notify" && m.signature == "susssasa{sv}i" && m.body.len() == 8 {
         d.notify(m, mut out)
     } else if m.member == "CloseNotification" && m.body.len() == 1 {
         d.reply(m, "", [], mut out)

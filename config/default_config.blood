@@ -30,6 +30,7 @@ bar_click wifi phlegethon --menu wifi
 bar_click bluetooth phlegethon --menu bluetooth
 bar_click volume pavucontrol
 bar_click battery phlegethon --menu power
+bar_click notifications phlegethon --menu notifications
 # startup waybar
 # Float windows whose app id contains this. Password prompts (polkit) always do.
 # float pavucontrol
@@ -44,6 +45,8 @@ bar_click battery phlegethon --menu power
 # bind <modifiers>, <key>, <action>[, <argument>]
 bind super, Return, spawn, foot
 bind super, d, spawn, phlegethon --launcher
+# The notification center: what you missed.
+bind super, n, spawn, phlegethon --menu notifications
 bind super+shift, d, spawn, fuzzel
 bind super, q, close
 bind super+shift, e, exit

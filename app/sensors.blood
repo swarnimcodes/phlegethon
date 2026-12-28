@@ -92,6 +92,10 @@ fn bluetooth_state() -> i32 needs { std.sys.Fs } {
 fn read_status() -> Status needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let s = Status { tray: [] }
     if runtime_path("tray") is .Some(path) { s.tray = parse_tray(std.sys.Fs.read_text(path) ?? "") }
+    // The daemon writes the list; without one there is no bell.
+    if runtime_path("notices") is .Some(path) {
+        if (try std.sys.Fs.read_text(path)).ok() is .Some(text) { s.notices = unread_count(parse_history(text)).to_u32().to_i32() }
+    }
     if parse_wireless(std.sys.Fs.read_text("/proc/net/wireless") ?? "") is .Some(bars) { s.wifi = bars }
     s.bluetooth = bluetooth_state()
     if parse_wpctl(output_of_command("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"])) is .Some(r) {

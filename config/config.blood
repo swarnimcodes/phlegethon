@@ -98,7 +98,7 @@ pub struct BadLine {
 }
 
 pub fn Config.empty() -> Config {
-    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"], natural_scroll: .None, tap: .None, clicks: [("wifi", "phlegethon --menu wifi"), ("bluetooth", "phlegethon --menu bluetooth"), ("volume", "pavucontrol"), ("battery", "phlegethon --menu power")] }
+    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"], natural_scroll: .None, tap: .None, clicks: [("wifi", "phlegethon --menu wifi"), ("bluetooth", "phlegethon --menu bluetooth"), ("volume", "pavucontrol"), ("battery", "phlegethon --menu power"), ("notifications", "phlegethon --menu notifications")] }
 }
 
 pub fn Config.focused_border(c: Config) -> u32 {

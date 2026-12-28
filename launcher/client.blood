@@ -59,9 +59,8 @@ const L_POOL: u32 = 16
 
 const L_BUFFER: u32 = 17
 
-const L_KEYBOARD: u32 = 19
-
-const L_POINTER: u32 = 20
+/// The keyboard and pointer take this id and the next, whichever appears first.
+const L_INPUT: u32 = 19
 
 /// The connection and what the launcher has learnt from it.
 struct Client {
@@ -69,7 +68,9 @@ struct Client {
     keys: u64 = 0
     /// Descriptors received and not yet claimed by an event.
     fds: Vec<i32>
-    have_input: bool = false
+    /// The input objects' ids, or zero while the seat has no such device.
+    keyboard: u32 = 0
+    pointer: u32 = 0
     configured: bool = false
     dirty: bool = true
     /// When the first frame was drawn, or zero before it, and whether the fade is over.
@@ -149,11 +150,17 @@ fn client_event(mut c: Client, mut l: Launcher, m: Msg, mut out: std.bytes.Bytes
         } else {
             l.done = true
         }
-    } else if m.object == L_SEAT && m.opcode == 0 && !c.have_input {
-        c.have_input = true
-        send1(mut out, L_SEAT, 1, L_KEYBOARD)
-        send1(mut out, L_SEAT, 0, L_POINTER)
-    } else if m.object == L_KEYBOARD {
+    } else if m.object == L_SEAT && m.opcode == 0 {
+        // Asking for a device the seat does not have is a protocol error.
+        if m.uint(0) & 2 != 0 && c.keyboard == 0 {
+            c.keyboard = L_INPUT + if c.pointer != 0 { 1 } else { 0 }
+            send1(mut out, L_SEAT, 1, c.keyboard)
+        }
+        if m.uint(0) & 1 != 0 && c.pointer == 0 {
+            c.pointer = L_INPUT + if c.keyboard != 0 { 1 } else { 0 }
+            send1(mut out, L_SEAT, 0, c.pointer)
+        }
+    } else if c.keyboard != 0 && m.object == c.keyboard {
         match m.opcode {
             // The keymap's descriptor travels beside the message.
             0 => if !c.fds.is_empty() {
@@ -184,7 +191,7 @@ fn client_event(mut c: Client, mut l: Launcher, m: Msg, mut out: std.bytes.Bytes
             },
             _ => {}
         }
-    } else if m.object == L_POINTER {
+    } else if c.pointer != 0 && m.object == c.pointer {
         // Coordinates are 24.8 fixed point.
         if m.opcode == 0 {
             c.away = m.uint(1) == L_CATCH
@@ -206,7 +213,15 @@ fn client_event(mut c: Client, mut l: Launcher, m: Msg, mut out: std.bytes.Bytes
         } else if m.opcode == 3 && m.uint(3) == 1 {
             if l.row_at(c.x, c.y) is .Some(row) {
                 l.selected = row
-                l.choose()
+                // The right button takes a notification off the list.
+                if m.uint(2) == BUTTON_RIGHT {
+                    l.forget_selected()
+                    c.dirty = true
+                } else {
+                    // A group opens in place, and a row may only change what is typed.
+                    l.choose()
+                    c.dirty = true
+                }
             } else if !l.inside(c.x, c.y) {
                 l.done = true
             }
@@ -256,10 +271,19 @@ pub struct Placement {
 }
 
 /// Connects, shows the panel, and runs what is chosen. `menu` names the dropdown, if it is one.
-fn launch(fd: std.os.Fd, menu: str) needs { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
+fn launch(fd: std.os.Fd, menu: str) needs { Gfx, Images, Jpeg, Pixels, Receive, Shapes, Strokes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
     let history = uses_dir()
     let uses = parse_uses(std.sys.Fs.read_text("$history/launches") ?? "")
-    let l = if menu.is_empty() { Launcher.open(installed_apps(), uses, load_commands()) } else { Launcher.menu(menu_title(menu), menu_rows(menu)) }
+    let center = menu == "notifications"
+    // What is on screen moves into the center before it is read.
+    if center { tell_daemon("Gather", .None) }
+    let l = if menu.is_empty() {
+        Launcher.open(installed_apps(), uses, load_commands())
+    } else if center {
+        open_center()
+    } else {
+        Launcher.menu(menu_title(menu), menu_rows(menu))
+    }
     let place = if menu.is_empty() { Placement {} } else { under_bar() }
     let out = std.bytes.Bytes.new()
     let rx = std.bytes.Bytes.new()
@@ -323,7 +347,7 @@ fn launch(fd: std.os.Fd, menu: str) needs { Gfx, Images, Receive, Shapes, Stroke
     send1(mut out, L_COMPOSITOR, 0, L_SURFACE)
     layer_surface(mut out, L_LAYER_SURFACE, L_SURFACE)
     let width = l.width()
-    let height = Launcher.height()
+    let height = l.height()
     send2i(mut out, L_LAYER_SURFACE, 0, width, height)
     if place.corner {
         // Anchored top and right, with margins that may be negative to tuck the shadow away.
@@ -391,6 +415,10 @@ fn launch(fd: std.os.Fd, menu: str) needs { Gfx, Images, Receive, Shapes, Stroke
             }
             c.dirty = true
         }
+        for id in l.forgotten {
+            tell_daemon("Forget", .Some(id))
+        }
+        l.forgotten = []
         if c.configured && c.dirty {
             let offset = if c.flip { frame.to_u32().to_u64() } else { 0 }
             let opacity = if c.shown_at == 0 { 0.0 } else { fade_at(std.sys.Clock.now() - c.shown_at) }
@@ -455,7 +483,12 @@ fn launch(fd: std.os.Fd, menu: str) needs { Gfx, Images, Receive, Shapes, Stroke
                     std.sys.Stdio.eprintln("phlegethon: cannot write $path")
                 }
             },
-            .Complete(_) | .Ask(_) | .Do(_) => {}
+            .Complete(_) | .Ask(_) | .Do(_) | .Toggle(_) => {}
+            .Open(sender, id) => {
+                tell_daemon("Forget", .Some(id))
+                ask_for_window(sender, dirs)
+            }
+            .ClearNotices => tell_daemon("Clear", .None),
             .Copy(text) => {
                 let quoted = shell_quote(text)
                 spawn("setsid wl-copy -- $quoted")
@@ -465,7 +498,7 @@ fn launch(fd: std.os.Fd, menu: str) needs { Gfx, Images, Receive, Shapes, Stroke
 }
 
 /// Runs the launcher or a dropdown, unless a panel is already open.
-fn run_launcher(menu: str) needs { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
+fn run_launcher(menu: str) needs { Gfx, Images, Jpeg, Pixels, Receive, Shapes, Strokes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
     let dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/tmp"
     let .Some(lock) = std.sys.Fs.try_lock_path("$dir/phlegethon-launcher.lock")? else { return }
     defer std.sys.Fs.Lock.release(move lock)

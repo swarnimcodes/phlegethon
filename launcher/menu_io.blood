@@ -13,6 +13,8 @@ fn menu_title(menu: str) -> str {
         "Bluetooth"
     } else if menu == "power" {
         "Power"
+    } else if menu == "notifications" {
+        "Notifications"
     } else {
         "Menu"
     }

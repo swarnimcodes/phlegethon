@@ -13,6 +13,8 @@ pub struct Status {
     muted: bool = false
     battery: i32 = -1
     charging: bool = false
+    /// Notifications not yet looked at.
+    notices: i32 = -1
     /// Icons applications have put in the tray.
     tray: Vec<TrayIcon>
 }
@@ -23,6 +25,7 @@ pub enum Module {
     Bluetooth
     Volume
     Battery
+    Notices
     /// The tray icon at this position.
     Tray(u64)
 }
@@ -41,7 +44,7 @@ pub const MODULE_PAD: i32 = 6
 pub fn module_slots(s: Status) -> Vec<Slot> {
     let slots: Vec<Slot> = []
     let x = MODULE_PAD
-    for (module, shown, w) in [(Module.Wifi, s.wifi >= 0, 30i32), (.Bluetooth, s.bluetooth >= 0, 26), (.Volume, s.volume >= 0, 70), (.Battery, s.battery >= 0, 70)] {
+    for (module, shown, w) in [(Module.Wifi, s.wifi >= 0, 30i32), (.Bluetooth, s.bluetooth >= 0, 26), (.Volume, s.volume >= 0, 70), (.Battery, s.battery >= 0, 70), (.Notices, s.notices >= 0, if s.notices > 0 { 46i32 } else { 28 })] {
         if !shown { continue }
         slots.push(Slot { module, x, w })
         x += w

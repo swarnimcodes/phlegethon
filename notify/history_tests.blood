@@ -1,0 +1,58 @@
+namespace phlegethon
+
+fn center(member: str, move body: Vec<Val>) -> BusMsg {
+    BusMsg { kind: CALL, serial: 9, sender: ":1.4", interface: CENTER, member: member.clone(), body }
+}
+
+test "what expires is remembered and what is dismissed is not" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    d.day = "28 Dec"
+    d.time = "14:05"
+    d.handle(asked("chat", 0, "waits", "two\nlines\tand a tab", [], [], 1000), mut out)
+    d.handle(asked("chat", 0, "closed by hand", "", [], [], 1000), mut out)
+    d.handle(asked("chat", 0, "fleeting", "", [], [hinted("transient", .Num(1))], 1000), mut out)
+    d.close(2, DISMISSED, mut out)
+    let _ = d.tick(10, mut out)
+    let _ = d.tick(2_000_000_000, mut out)
+    assert d.history.len() == 1 && d.history[0].summary == "waits" && d.history[0].time == "14:05"
+    let read = parse_history(history_text(d.history))
+    assert read.len() == 1 && read[0].id == 1 && read[0].unread
+    assert read[0].body == d.history[0].body.replace("\n", " ").replace("\t", " ")
+}
+
+test "opening the center gathers the cards and marks all read" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    d.handle(asked("a", 0, "urgent", "", [], [hinted("urgency", .Num(2))], -1), mut out)
+    d.handle(asked("a", 0, "shown", "", [], [], -1), mut out)
+    d.handle(center("Gather", []), mut out)
+    assert d.notices.len() == 1 && d.notices[0].summary == "urgent"
+    assert d.history.len() == 1 && unread_count(d.history) == 0
+    d.handle(center("Forget", [.Num(2)]), mut out)
+    assert d.history.is_empty()
+}
+
+test "a restored history keeps new ids clear of old ones, and is bounded" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    d.restore("7\tfalse\t27 Dec\t09:00\ta\t\t\told\t\nnonsense\n")
+    assert d.history.len() == 1 && !d.history[0].unread
+    d.handle(asked("a", 0, "new", "", [], [], -1), mut out)
+    assert d.notices[0].id == 8
+    for _ in 0..(MOST_PAST + MAX_KEPT + 20) {
+        d.handle(asked("a", 0, "flood", "", [], [], -1), mut out)
+    }
+    assert d.history.len() == MOST_PAST
+}
+
+test "clicking a card asks for its sender" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    d.handle(asked("Chat", 0, "hi", "", [.Text("default"), .Text("Open")], [hinted("desktop-entry", .Text("org.example.chat"))], -1), mut out)
+    out.clear()
+    d.open(1, mut out)
+    assert d.raise.len() == 1 && d.raise[0].desktop == "org.example.chat" && d.raise[0].app == "Chat"
+    assert bus_messages(mut out)[0].member == "ActionInvoked"
+    assert d.notices.is_empty() && d.history.is_empty()
+}

@@ -1,0 +1,46 @@
+/// JPEG images, which Cairo cannot read, decoded by libjpeg-turbo.
+namespace phlegethon
+
+extern service Jpeg {
+    fn open() -> u64 = "tjInitDecompress"
+    fn header(handle: u64, @ptr data: [u8], size: u64, @ptr mut width: [i32], @ptr mut height: [i32], @ptr mut sampling: [i32], @ptr mut colours: [i32]) -> i32 = "tjDecompressHeader3"
+    fn decode(handle: u64, @ptr data: [u8], size: u64, into: u64, width: i32, pitch: i32, height: i32, format: i32, flags: i32) -> i32 = "tjDecompress2"
+    fn close(handle: u64) -> i32 = "tjDestroy"
+}
+
+/// Blue first with alpha last, which is how Cairo keeps ARGB32 on this machine.
+const BGRA: i32 = 8
+/// Larger pictures are left alone rather than given that much memory.
+const MOST_PIXELS: i64 = 40_000_000
+
+/// Whether the bytes start as a JPEG file does.
+pub fn is_jpeg(data: Vec<u8>) -> bool {
+    data.len() > 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff
+}
+
+/// A surface holding the picture at its own size, with that size, or zero if it cannot be read.
+fn jpeg_surface(data: Vec<u8>) -> (u64, i32, i32) needs { Gfx, Jpeg, Pixels } {
+    let handle = Jpeg.open()
+    if handle == 0 { return (0, 0, 0) }
+    let size = data.len()
+    let width: Vec<i32> = [0]
+    let height: Vec<i32> = [0]
+    let sampling: Vec<i32> = [0]
+    let colours: Vec<i32> = [0]
+    let surface: u64 = 0
+    if Jpeg.header(handle, data.view_of(), size, mut width.items.slice_mut(0, 1), mut height.items.slice_mut(0, 1), mut sampling.items.slice_mut(0, 1), mut colours.items.slice_mut(0, 1)) == 0 {
+        let (w, h) = (width[0], height[0])
+        if w > 0 && h > 0 && w <= 16384 && h <= 16384 && w.to_i64() * h.to_i64() <= MOST_PIXELS {
+            surface = Gfx.surface_new(ARGB32, w, h)
+            let pixels = Gfx.surface_data(surface)
+            if pixels != 0 && Jpeg.decode(handle, data.view_of(), size, pixels, w, w * 4, h, BGRA, 0) == 0 {
+                Pixels.changed(surface)
+            } else {
+                Gfx.surface_free(surface)
+                surface = 0
+            }
+        }
+    }
+    let _ = Jpeg.close(handle)
+    (surface, width[0], height[0])
+}

@@ -15,9 +15,10 @@ fn resized(font: str, extra: u64) -> str {
 
 /// Draws the launcher and writes premultiplied ARGB pixels into `memory` at `offset`.
 /// Below full `opacity` the panel is faded and sits a little low, so that it rises into place.
-fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Shapes, Strokes, Sys, std.sys.Fs } {
+fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Jpeg, Pixels, Shapes, Strokes, Sys, std.sys.Fs } {
     let width = l.width()
-    let height = Launcher.height()
+    let height = l.height()
+    let row_h = l.row_h()
     let surface = Gfx.surface_new(ARGB32, width, height)
     let context = Gfx.context_new(surface)
     sharpen(context)
@@ -26,7 +27,7 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     Shapes.push_group(context)
 
     let rows = std.num.min(std.num.max(l.rows.len(), 1), ROWS).to_u32().to_i32()
-    let panel_h = INPUT_H + rows * ROW_H + FOOT
+    let panel_h = INPUT_H + rows * row_h + FOOT
     // A soft shadow: faint rounded rectangles, each a little larger than the next.
     for spread in 1..=SHADOW - 8 {
         set_rgba(context, 0x000000ff, 0.018)
@@ -62,24 +63,37 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     let top = SHADOW + INPUT_H + FOOT / 2
     if l.rows.is_empty() {
         let (_, h) = set_text(layout, normal, "No matches", room)
-        show_at(context, layout, text_x, top + (ROW_H - h) / 2, theme.muted >> 8)
+        show_at(context, layout, text_x, top + (row_h - h) / 2, theme.muted >> 8)
     }
     let first = l.first_row()
     let last = std.num.min(first + ROWS, l.rows.len())
     for row in first..last {
-        let y = top + (row - first).to_u32().to_i32() * ROW_H
+        let y = top + (row - first).to_u32().to_i32() * row_h
         let selected = row == l.selected
         if selected {
             set_rgba(context, theme.accent, 1.0)
-            rounded(context, SHADOW + 8, y + 2, l.panel - 16, ROW_H - 4, 9)
+            rounded(context, SHADOW + 8, y + 2, l.panel - 16, row_h - 4, 9)
         }
         let ink = if selected { readable_on(theme.accent) >> 8 } else { theme.text >> 8 }
         let faint = if selected { ink } else { theme.muted >> 8 }
+        // With a second line, the title and what sits at its right move up to make room.
+        let note = l.rows[row].note.clone()
+        let note_h = if note.is_empty() {
+            0
+        } else {
+            let (_, h) = set_text(layout, small, note, -1)
+            h + 2
+        }
         let (dw, dh) = set_text(layout, small, l.rows[row].detail, 220)
-        show_at(context, layout, SHADOW + l.panel - 22 - dw, y + (ROW_H - dh) / 2, faint)
-        let icon_x = SHADOW + 20
-        let icon_y = y + (ROW_H - ICON) / 2
+        let (_, title_h) = set_text(layout, normal, l.rows[row].title, -1)
+        let title_y = y + (row_h - title_h - note_h) / 2
+        let _ = set_text(layout, small, l.rows[row].detail, 220)
+        show_at(context, layout, SHADOW + l.panel - 22 - dw, title_y + (title_h - dh) / 2, faint)
+        // What an application's row opened out is set in from it.
+        let icon_x = SHADOW + 20 + if l.rows[row].child { 22 } else { 0 }
+        let icon_y = y + (row_h - ICON) / 2
         let icon = icon_surface(mut icons, l.rows[row].icon, theme.icon_theme, data_dirs)
+        if icon == 0 && !l.rows[row].spare.is_empty() { icon = icon_surface(mut icons, l.rows[row].spare, theme.icon_theme, data_dirs) }
         let swatch = l.rows[row].swatch
         if l.rows[row].glyph is .Some(glyph) {
             let tint = if selected { readable_on(theme.accent) >> 8 } else if l.rows[row].marked { theme.accent >> 8 } else { theme.text >> 8 }
@@ -91,7 +105,7 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
             rounded(context, icon_x + 1, icon_y + 1, ICON - 2, ICON - 2, 6)
         } else if icon != 0 {
             draw_icon(context, icon, icon_x, icon_y)
-        } else if l.title.is_empty() {
+        } else if l.title.is_empty() || l.rows[row].past != 0 || !l.rows[row].group.is_empty() {
             // No image: a tile with the first letter.
             set_rgba(context, theme.surface, 1.0)
             rounded(context, icon_x, icon_y, ICON, ICON, 7)
@@ -102,8 +116,12 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
             show_at(context, layout, icon_x + (ICON - lw) / 2, icon_y + (ICON - lh) / 2, theme.text >> 8)
         }
         let name_x = icon_x + ICON + 14
-        let (_, h) = set_text(layout, normal, l.rows[row].title, SHADOW + l.panel - 22 - dw - 16 - name_x)
-        show_at(context, layout, name_x, y + (ROW_H - h) / 2, ink)
+        let _ = set_text(layout, normal, l.rows[row].title, SHADOW + l.panel - 22 - dw - 16 - name_x)
+        show_at(context, layout, name_x, title_y, ink)
+        if !note.is_empty() {
+            let _ = set_text(layout, small, note, SHADOW + l.panel - 22 - name_x)
+            show_at(context, layout, name_x, title_y + title_h + 2, faint)
+        }
     }
 
     Shapes.pop_group(context)

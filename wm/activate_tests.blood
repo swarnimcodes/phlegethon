@@ -1,0 +1,21 @@
+namespace phlegethon
+
+test "application names are matched loosely but whole" {
+    assert app_matches("firefox", "Firefox")
+    assert app_matches("google-chrome", "Google Chrome")
+    assert app_matches("org.mozilla.Thunderbird", "thunderbird")
+    assert app_matches("slack", "com.slack.Slack")
+    assert !app_matches("foot", "footnote")
+    assert !app_matches("", "anything")
+}
+
+test "activating shows the window's workspace and focuses it" {
+    let out = std.bytes.Bytes.new()
+    let wm = two_windows(mut out)?
+    let i = wm.window_index(FIRST) ?? 0
+    wm.windows[i].app_id = "org.example.Chat"
+    wm.windows[i].ws = 3
+    assert !wm.activate(["nothing"], mut out)
+    assert wm.activate(["nothing", "chat"], mut out)
+    assert wm.active_ws() == 3 && wm.focused() == FIRST
+}

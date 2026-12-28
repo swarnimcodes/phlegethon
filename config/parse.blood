@@ -244,7 +244,7 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
             let at = value.find(" ") ?? value.len()
             let name: str = value[0..at]
             let tail: str = value[at..]
-            if name != "wifi" && name != "bluetooth" && name != "volume" && name != "battery" { return false }
+            if name != "wifi" && name != "bluetooth" && name != "volume" && name != "battery" && name != "notifications" { return false }
             // A name alone means clicking it does nothing.
             c.clicks.push((name.clone(), tail.trim().clone()))
         }

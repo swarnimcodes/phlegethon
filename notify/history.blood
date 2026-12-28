@@ -1,0 +1,115 @@
+/// Notifications that went unanswered, kept for the notification center, and the calls the
+/// center makes. No I/O.
+namespace phlegethon
+
+/// The center's own interface on the daemon's object.
+const CENTER: str = "org.phlegethon.Notifications"
+/// The oldest are let go past this many.
+pub const MOST_PAST: u64 = 100
+
+/// Who sent a notification, to find their window by.
+pub struct Sender {
+    app: str
+    desktop: str
+}
+
+pub struct Past {
+    id: u32
+    /// The date and time it arrived, such as `28 Dec` and `14:05`.
+    day: str
+    time: str
+    app: str
+    desktop: str
+    /// An icon name or a path. Images sent as pixels are not kept.
+    picture: str
+    summary: str
+    body: str
+    /// Arrived since the center was last opened.
+    unread: bool = true
+}
+
+/// One line's worth: tabs and newlines would break the file.
+fn flat(text: str) -> str {
+    text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+}
+
+/// One line for each, oldest first.
+pub fn history_text(history: Vec<Past>) -> str {
+    let out = ""
+    for p in history {
+        out.push("${p.id}\t${p.unread}\t${p.day}\t${p.time}\t${flat(p.app)}\t${flat(p.desktop)}\t${flat(p.picture)}\t${flat(p.summary)}\t${flat(p.body)}\n")
+    }
+    out
+}
+
+/// Lines that do not fit are skipped.
+pub fn parse_history(text: str) -> Vec<Past> {
+    let history: Vec<Past> = []
+    for line in text.split("\n") {
+        let f = line.split("\t")
+        if f.len() != 9 { continue }
+        let .Some(id) = (try std.num.parse_u64(f[0])).ok() else { continue }
+        if id == 0 || id > 0xffffffff { continue }
+        history.push(Past { id: id.to_u32(), unread: f[1] == "true", day: f[2].clone(), time: f[3].clone(), app: f[4].clone(), desktop: f[5].clone(), picture: f[6].clone(), summary: f[7].clone(), body: f[8].clone() })
+    }
+    history
+}
+
+pub fn unread_count(history: Vec<Past>) -> u64 {
+    let count: u64 = 0
+    for p in history {
+        if p.unread { count += 1 }
+    }
+    count
+}
+
+/// Takes up what an earlier daemon of this session remembered.
+pub fn Daemon.restore(mut d: Daemon, text: str) {
+    d.history = parse_history(text)
+    // New ids must not collide with remembered ones.
+    for p in d.history {
+        d.next_id = std.num.max(d.next_id, p.id)
+    }
+    d.history_changed = true
+}
+
+fn Daemon.forget(mut d: Daemon, id: u32) {
+    let before = d.history.len()
+    d.history.retain { p => p.id != id }
+    if d.history.len() != before { d.history_changed = true }
+}
+
+fn Daemon.remember(mut d: Daemon, n: Notice) {
+    if n.transient { return }
+    d.forget(n.id)
+    d.history.push(Past { id: n.id, day: d.day.clone(), time: d.time.clone(), app: n.app.clone(), desktop: n.desktop.clone(), picture: n.picture.clone(), summary: n.summary.clone(), body: n.body.clone() })
+    if d.history.len() > MOST_PAST {
+        let oldest = d.history[0].id
+        d.history.retain { p => p.id != oldest }
+    }
+    d.history_changed = true
+}
+
+/// What the center asks for.
+fn Daemon.center_call(mut d: Daemon, m: BusMsg, mut out: std.bytes.Bytes) {
+    if m.member == "Gather" {
+        // The center is opening: what is on screen moves into it, except what must be answered.
+        let on_screen: Vec<u32> = []
+        for n in d.notices {
+            if n.urgency != 2 { on_screen.push(n.id) }
+        }
+        for id in on_screen {
+            d.close(id, EXPIRED, mut out)
+        }
+        for p in mut d.history {
+            p.unread = false
+        }
+        d.history_changed = true
+    } else if m.member == "Forget" && m.body.len() == 1 {
+        d.forget(m.body[0].number().to_u32())
+    } else if m.member == "Clear" {
+        d.history = []
+        d.history_changed = true
+    }
+    d.reply(m, "", [], mut out)
+}

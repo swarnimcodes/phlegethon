@@ -3,6 +3,9 @@ namespace phlegethon
 
 pub const ICON: i32 = 28
 
+/// A picture file larger than this is not read.
+const MOST_BYTES: u64 = 20_000_000
+
 /// Where the icon called `name` may be, best first. An absolute path is used as it is.
 pub fn icon_candidates(name: str, theme: str, data_dirs: Vec<str>) -> Vec<str> {
     if name.is_empty() { return [] }
@@ -52,8 +55,20 @@ extern service Images {
     fn svg_render(svg: u64, context: u64, @ptr viewport: [f64], error: u64) -> i32 = "rsvg_handle_render_document"
 }
 
+/// Draws `image`, `w` by `h`, in the middle of a square of `side` pixels.
+fn draw_fitted(context: u64, image: u64, w: i32, h: i32, side: f64) needs { Images } {
+    let factor = std.num.min(side / w.to_f64(), side / h.to_f64())
+    Images.translate(context, (side - w.to_f64() * factor) / 2.0, (side - h.to_f64() * factor) / 2.0)
+    Images.scale(context, factor, factor)
+    Images.source(context, image, 0.0, 0.0)
+    Images.paint(context)
+}
+
 /// A surface `size` pixels square holding the image at `path`, or zero if it cannot be read.
-fn rasterise(path: str, size: i32) -> u64 needs { Gfx, Images } {
+/// Paths come from other programs, so only an ordinary file of a sensible size is opened.
+fn rasterise(path: str, size: i32) -> u64 needs { Gfx, Images, Jpeg, Pixels, std.sys.Fs } {
+    let fits = if (try std.sys.Fs.stat(path)).ok() is .Some(info) { info.len > 0 && info.len <= MOST_BYTES } else { false }
+    if !fits { return 0 }
     let file = std.bytes.of_str(path)
     file.push(0)
     let surface = Gfx.surface_new(ARGB32, size, size)
@@ -68,18 +83,23 @@ fn rasterise(path: str, size: i32) -> u64 needs { Gfx, Images } {
             Gfx.unref(svg)
         }
     } else {
-        let image = Images.png_new(file.view_of())
-        if Images.status(image) == 0 {
-            let w = Images.width(image).to_f64()
-            let h = Images.height(image).to_f64()
-            let factor = std.num.min(side / w, side / h)
-            Images.translate(context, (side - w * factor) / 2.0, (side - h * factor) / 2.0)
-            Images.scale(context, factor, factor)
-            Images.source(context, image, 0.0, 0.0)
-            Images.paint(context)
-            drawn = true
+        // By content, as programs often save pictures with no extension.
+        let data: Vec<u8> = std.sys.Fs.read(path) ?? []
+        if is_jpeg(data) {
+            let (image, w, h) = jpeg_surface(data)
+            if image != 0 {
+                draw_fitted(context, image, w, h, side)
+                Gfx.surface_free(image)
+                drawn = true
+            }
+        } else {
+            let image = Images.png_new(file.view_of())
+            if Images.status(image) == 0 {
+                draw_fitted(context, image, Images.width(image), Images.height(image), side)
+                drawn = true
+            }
+            Gfx.surface_free(image)
         }
-        Gfx.surface_free(image)
     }
     Gfx.context_free(context)
     if drawn { return surface }
@@ -88,7 +108,7 @@ fn rasterise(path: str, size: i32) -> u64 needs { Gfx, Images } {
 }
 
 /// The surface for an app's icon, or zero. Each name is looked up and drawn once.
-fn icon_surface(mut cache: Map<str, u64>, name: str, theme: str, data_dirs: Vec<str>) -> u64 needs { Gfx, Images, std.sys.Fs } {
+fn icon_surface(mut cache: Map<str, u64>, name: str, theme: str, data_dirs: Vec<str>) -> u64 needs { Gfx, Images, Jpeg, Pixels, std.sys.Fs } {
     if cache.lookup(name.clone()) is .Some(surface) { return surface }
     let surface: u64 = 0
     for path in icon_candidates(name, theme, data_dirs) {

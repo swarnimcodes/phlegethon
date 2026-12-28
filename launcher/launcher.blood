@@ -8,13 +8,19 @@ pub const MENU_W: i32 = 340
 pub const INPUT_H: i32 = 60
 pub const ROW_H: i32 = 44
 pub const ROWS: u64 = 7
+/// Rows with a second line, as the notification center has.
+pub const TALL_ROW_H: i32 = 56
+pub const CENTER_W: i32 = 420
 pub const FOOT: i32 = 10
 
 const KEY_BACKSPACE: u32 = 0xff08
 const KEY_TAB: u32 = 0xff09
 const KEY_RETURN: u32 = 0xff0d
 const KEY_ESCAPE: u32 = 0xff1b
+const KEY_DELETE: u32 = 0xffff
+const KEY_LEFT: u32 = 0xff51
 const KEY_UP: u32 = 0xff52
+const KEY_RIGHT: u32 = 0xff53
 const KEY_DOWN: u32 = 0xff54
 const KEY_KEYPAD_ENTER: u32 = 0xff8d
 const KEY_BACKTAB: u32 = 0xfe20
@@ -47,6 +53,12 @@ pub enum Act {
     Ask(str)
     /// Run while the panel stays open.
     Do(Job)
+    /// Bring the sender of this remembered notification forward.
+    Open(Sender, u32)
+    /// Forget every remembered notification.
+    ClearNotices
+    /// Show or hide what an application has sent.
+    Toggle(str)
 }
 
 pub struct Row {
@@ -61,6 +73,14 @@ pub struct Row {
     level: i32 = 0
     /// The thing currently in use.
     marked: bool = false
+    /// A second line, and the remembered notification this row is.
+    note: str = ""
+    past: u32 = 0
+    /// Another icon to try if `icon` is not installed.
+    spare: str = ""
+    /// The application this row gathers, and whether the row sits under one that does.
+    group: str = ""
+    child: bool = false
     act: Act
 }
 
@@ -76,6 +96,16 @@ pub struct Launcher {
     /// The network whose password is being typed.
     secret: str = ""
     panel: i32 = PANEL_W
+    /// Rows have two lines.
+    tall: bool = false
+    /// The center's notifications, today's date, and the applications opened out.
+    history: Vec<Past>
+    today: str = ""
+    expanded: Vec<str>
+    /// The order of the applications, settled when the center opens.
+    order: Vec<str>
+    /// Notifications taken off the list, still to be told to the daemon.
+    forgotten: Vec<u32>
     query: str = ""
     rows: Vec<Row>
     selected: u64 = 0
@@ -86,16 +116,73 @@ pub struct Launcher {
 
 pub fn Launcher.open(move apps: Vec<App>, move uses: Map<str, u32>, move commands: Vec<Command>) -> Launcher {
     sort_by_name(mut apps)
-    let l = Launcher { apps, uses, commands, items: [], rows: [], chosen: .None }
+    let l = Launcher { apps, uses, commands, items: [], rows: [], chosen: .None, forgotten: [], history: [], expanded: [], order: [] }
     l.search_again()
     l
 }
 
 /// A dropdown: a narrower panel over a fixed list.
 pub fn Launcher.menu(title: str, move items: Vec<Row>) -> Launcher {
-    let l = Launcher { apps: [], uses: Map.new(), commands: [], items, rows: [], chosen: .None, title: title.clone(), panel: MENU_W }
+    let l = Launcher { apps: [], uses: Map.new(), commands: [], items, rows: [], chosen: .None, title: title.clone(), panel: MENU_W, forgotten: [], history: [], expanded: [], order: [] }
     l.search_again()
     l
+}
+
+/// The notification center: a wider dropdown with two-line rows, grouped by application.
+pub fn Launcher.center(move history: Vec<Past>, today: str) -> Launcher {
+    let l = Launcher.menu("Notifications", [])
+    l.tall = true
+    l.panel = CENTER_W
+    l.today = today.clone()
+    l.order = group_order(history)
+    l.history = history
+    l.search_again()
+    l
+}
+
+pub fn Launcher.row_h(l: Launcher) -> i32 { if l.tall { TALL_ROW_H } else { ROW_H } }
+
+/// Opens out or closes what `name` has sent, leaving its row selected.
+fn Launcher.set_expanded(mut l: Launcher, name: str, open: bool) {
+    l.expanded.retain { x => x != name }
+    if open { l.expanded.push(name.clone()) }
+    l.search_again()
+    for i in 0..l.rows.len() {
+        if l.rows[i].group == name { l.selected = i }
+    }
+}
+
+/// Right opens the selected application's row and Left closes it, also from one of its own.
+fn Launcher.fold(mut l: Launcher, open: bool) {
+    if l.selected >= l.rows.len() { return }
+    let at = l.selected
+    if !open {
+        while at > 0 && l.rows[at].child {
+            at -= 1
+        }
+    }
+    let name = l.rows[at].group.clone()
+    if !name.is_empty() { l.set_expanded(name, open) }
+}
+
+/// Takes the selected notification off the list, or all of an application's from its row.
+pub fn Launcher.forget_selected(mut l: Launcher) {
+    if l.selected >= l.rows.len() { return }
+    let id = l.rows[l.selected].past
+    let name = l.rows[l.selected].group.clone()
+    let gone: Vec<u32> = []
+    for p in l.history {
+        if p.id == id || (!name.is_empty() && group_name(p) == name) { gone.push(p.id) }
+    }
+    if gone.is_empty() { return }
+    let at = l.selected
+    for g in gone {
+        l.forgotten.push(g)
+    }
+    l.history.retain { p => !gone.contains(p.id) }
+    l.search_again()
+    // Stay where we were, so that several can be removed in a row.
+    if !l.rows.is_empty() { l.selected = std.num.min(at, l.rows.len() - 1) }
 }
 
 /// What the input line shows.
@@ -117,8 +204,8 @@ pub fn Launcher.placeholder(l: Launcher) -> str {
 
 pub fn Launcher.width(l: Launcher) -> i32 { l.panel + 2 * SHADOW }
 
-pub fn Launcher.height() -> i32 {
-    INPUT_H + ROWS.to_u32().to_i32() * ROW_H + FOOT + 2 * SHADOW
+pub fn Launcher.height(l: Launcher) -> i32 {
+    INPUT_H + ROWS.to_u32().to_i32() * l.row_h() + FOOT + 2 * SHADOW
 }
 
 /// The index of the first row on screen.
@@ -131,6 +218,8 @@ fn Launcher.search_again(mut l: Launcher) {
     if !l.secret.is_empty() {
         let name = l.secret.clone()
         rows.push(Row { title: "Connect", detail: "Return", icon: "", glyph: .Some(.Wifi), level: 3, act: .Do(join_job(name, l.query)) })
+    } else if l.tall {
+        rows = notice_rows(l.history, l.today, l.order, l.expanded, l.query)
     } else if !l.title.is_empty() {
         let wanted = lower(l.query)
         for r in l.items {
@@ -255,6 +344,11 @@ pub fn Launcher.choose(mut l: Launcher) {
         l.search_again()
         return
     }
+    if l.rows[l.selected].act is .Toggle(name) {
+        let which = name.clone()
+        l.set_expanded(which, !l.expanded.contains(which))
+        return
+    }
     l.chosen = .Some(l.rows[l.selected].act.clone())
     l.done = true
 }
@@ -263,6 +357,10 @@ pub fn Launcher.choose(mut l: Launcher) {
 pub fn Launcher.key(mut l: Launcher, sym: u32, text: str, ctrl: bool) {
     if sym == KEY_ESCAPE {
         l.done = true
+    } else if l.tall && (sym == KEY_LEFT || sym == KEY_RIGHT) {
+        l.fold(sym == KEY_RIGHT)
+    } else if sym == KEY_DELETE {
+        l.forget_selected()
     } else if sym == KEY_RETURN || sym == KEY_KEYPAD_ENTER {
         l.choose()
     } else if sym == KEY_UP || sym == KEY_BACKTAB || (ctrl && sym == 'p') {
@@ -289,12 +387,12 @@ pub fn Launcher.key(mut l: Launcher, sym: u32, text: str, ctrl: bool) {
 pub fn Launcher.row_at(l: Launcher, x: i32, y: i32) -> Option<u64> {
     let top = SHADOW + INPUT_H
     if x < SHADOW || x >= SHADOW + l.panel || y < top { return .None }
-    let row = l.first_row() + ((y - top) / ROW_H).to_u32().to_u64()
+    let row = l.first_row() + ((y - top) / l.row_h()).to_u32().to_u64()
     if row < l.first_row() + ROWS && row < l.rows.len() { .Some(row) } else { .None }
 }
 
 /// Whether the point is on the panel rather than the transparent surround.
 pub fn Launcher.inside(l: Launcher, x: i32, y: i32) -> bool {
     let rows = std.num.min(std.num.max(l.rows.len(), 1), ROWS).to_u32().to_i32()
-    x >= SHADOW && x < SHADOW + l.panel && y >= SHADOW && y < SHADOW + INPUT_H + rows * ROW_H + FOOT
+    x >= SHADOW && x < SHADOW + l.panel && y >= SHADOW && y < SHADOW + INPUT_H + rows * l.row_h() + FOOT
 }

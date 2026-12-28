@@ -22,14 +22,14 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             if which == "tray" {
                 if i + 2 >= arguments.len() { return 2 }
                 which = "tray\t${arguments[i + 1]}\t${arguments[i + 2]}"
-            } else if which != "wifi" && which != "bluetooth" && which != "power" {
+            } else if which != "wifi" && which != "bluetooth" && which != "power" && which != "notifications" {
                 return 2
             }
-            provide { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
+            provide { Gfx, Images, Jpeg, Pixels, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
             return 0
         }
         if std.os.args().contains("--notify") {
-            provide { Gfx, Images, Pixels, Shapes, Sys, Wrap } { run_notify()? }
+            provide { Gfx, Images, Jpeg, Pixels, Shapes, Sys, Wrap } { run_notify()? }
             return 0
         }
         if std.os.args().contains("--tray") {
@@ -41,7 +41,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
                 let (service, path, member) = (arguments[i].clone(), arguments[i + 1].clone(), arguments[i + 2].clone())
                 if !activate_item(service, path, member)? && member == "Activate" && i + 3 < arguments.len() {
                     let which = "tray\t$service\t${arguments[i + 3]}"
-                    provide { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
+                    provide { Gfx, Images, Jpeg, Pixels, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
                 }
                 return 0
             }
@@ -52,13 +52,13 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             }
         }
         if std.os.args().contains("--launcher") {
-            provide { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher("")? }
+            provide { Gfx, Images, Jpeg, Pixels, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher("")? }
             return 0
         }
         let fd = std.sys.Unix.connect(socket_path()?)?
         defer std.sys.Net.close_quiet(move fd)
         let restarted = std.os.args().contains("--restarted")
-        provide { Gfx, Images, Pixels, Shapes, Strokes, Sys } { session(fd, restarted)? }
+        provide { Gfx, Images, Jpeg, Pixels, Shapes, Strokes, Sys } { session(fd, restarted)? }
         0
     } catch {
         Startup { why } => {
