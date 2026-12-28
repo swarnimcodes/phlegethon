@@ -5,8 +5,9 @@ pub fn default_config() -> str {
     r#"# phlegethon config: one directive per line.
 gaps 6
 border_width 2
-border_focused #e0533c
-border_unfocused #45475a
+# Colours come from the `theme` file beside this one. These override it for borders.
+# border_focused #e0533c
+# border_unfocused #45475a
 ratio 55
 layout bsp
 # workspace_layout 8 monocle
@@ -16,12 +17,21 @@ focus_follows_pointer true
 bar true
 # startup waybar
 
+# Monitors are named as `wlr-randr` lists them.
+# monitor <name> <width>x<height>[@<hz>] [<x>,<y>]
+# monitor eDP-1 1920x1200@60 0,0
+# While a monitor is unplugged, its workspaces are available on the others.
+# workspace_output 1-4 eDP-1
+# workspace_output 5-9 HDMI-A-1
+
 # bind <modifiers>, <key>, <action>[, <argument>]
 bind super, Return, spawn, foot
 bind super, d, spawn, fuzzel
 bind super, q, close
 bind super+shift, e, exit
 bind super+shift, r, reload
+# Runs the installed binary again, keeping windows where they are.
+bind super+ctrl, r, restart
 
 bind super, h, focus, left
 bind super, j, focus, down
@@ -31,7 +41,7 @@ bind super+shift, h, move, left
 bind super+shift, j, move, down
 bind super+shift, k, move, up
 bind super+shift, l, move, right
-bind super, Tab, focusNext
+bind super, Tab, previousWorkspace
 bind super+shift, Tab, focusPrev
 bind super+shift, Return, promote
 

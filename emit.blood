@@ -121,7 +121,7 @@ fn stack_level(w: Window, focused: u32) -> u32 {
 }
 
 fn Wm.borders(wm: Wm, id: u32, focused: bool, mut out: std.bytes.Bytes) {
-    let rgba = if focused { wm.config.border_focused } else { wm.config.border_unfocused }
+    let rgba = if focused { wm.config.focused_border() } else { wm.config.unfocused_border() }
     let alpha = rgba & 0xff
     let at = begin_msg(mut out, id, 8)
     put_u32(mut out, ALL_EDGES)

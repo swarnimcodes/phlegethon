@@ -15,15 +15,38 @@ struct Global {
     version: u32 = 0
 }
 
-fn config_path() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return .Some("$dir/phlegethon/config") }
-    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return .Some("$home/.config/phlegethon/config") }
+fn config_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return .Some("$dir/phlegethon") }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return .Some("$home/.config/phlegethon") }
     .None
 }
 
-/// The user's config, or the built-in one if it is missing or broken.
+/// The theme file beside the config, or the built-in colours if it is missing or broken.
+fn load_theme() -> Theme needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if config_dir() is .Some(dir) {
+        let path = "$dir/theme"
+        if std.sys.Fs.exists(path) ?? false {
+            try {
+                return parse_theme(std.sys.Fs.read_text(path)?)?
+            } catch {
+                BadLine { line, text } => std.sys.Stdio.eprintln("phlegethon: $path:$line: bad line: $text"),
+                _ => std.sys.Stdio.eprintln("phlegethon: cannot read $path"),
+            }
+        }
+    }
+    Theme {}
+}
+
+/// The user's config, or the built-in one if it is missing or broken, with the theme.
 fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    if config_path() is .Some(path) {
+    let config = read_config()
+    config.theme = load_theme()
+    config
+}
+
+fn read_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if config_dir() is .Some(dir) {
+        let path = "$dir/config"
         if std.sys.Fs.exists(path) ?? false {
             try {
                 return parse_config(std.sys.Fs.read_text(path)?)?
@@ -59,7 +82,7 @@ fn flush(fd: std.os.Fd, mut out: std.bytes.Bytes) needs { std.sys.Net } fails { 
 
 /// Carries out the bar's memory jobs, then flushes, sending new descriptors with the bytes.
 /// `pools` maps a `wl_shm_pool` id to our descriptor for its memory.
-fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.bytes.Bytes) needs { Sys, std.sys.Net } fails { std.sys.IoError, Startup } {
+fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.bytes.Bytes) needs { Gfx, Sys, std.sys.Net } fails { std.sys.IoError, Startup } {
     let fds: Vec<i32> = []
     let closing: Vec<i32> = []
     for job in wm.shm_jobs {
@@ -70,8 +93,8 @@ fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.byt
                 pools.insert(pool, memory)
                 fds.push(memory)
             }
-            .Write { pool, offset, pixels } => if pools.lookup(pool) is .Some(memory) {
-                let _ = Sys.pwrite(memory, pixels.view_of(), offset.to_i64())
+            .Paint { pool, offset, width, ops } => if pools.lookup(pool) is .Some(memory) {
+                paint(memory, offset, width, wm.bar_height(), ops, wm.config.theme.font, wm.config.theme.mono_font)
             },
             .Destroy { pool } => if pools.remove(pool) is .Some(memory) { closing.push(memory) },
         }
@@ -90,6 +113,20 @@ fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.byt
 
 fn two_digits(n: u8) -> str {
     if n < 10 { "0$n" } else { "$n" }
+}
+
+/// Where state is kept between restarts: one file per Wayland display.
+fn session_path() -> Option<str> needs { std.sys.Env } {
+    let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return .None }
+    let display = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "wayland-0"
+    let name = display.replace("/", "-")
+    .Some("$dir/phlegethon-$name.state")
+}
+
+/// Starts this program again once we have let go of river.
+fn restart(program: str) needs { std.sys.Process, std.sys.Stdio } {
+    let quoted = program.replace("'", r#"'\''"#)
+    spawn("sleep 0.2; exec '$quoted' --restarted")
 }
 
 /// Battery charge and local time, for the right end of the bar.
@@ -137,7 +174,7 @@ fn socket_path() -> str needs { std.sys.Env } fails { Startup } {
 }
 
 /// Binds the globals, then handles events until river says to stop.
-fn session(fd: std.os.Fd) needs { Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
     let out = std.bytes.Bytes.new()
     let rx = std.bytes.Bytes.new()
     // wl_display.get_registry is id 2; wl_display.sync, id 3, marks the end of the globals.
@@ -199,8 +236,17 @@ fn session(fd: std.os.Fd) needs { Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, s
     let wm = Wm.open(load_config(), manager_id, xkb_id, layer_id, version, manager_id + 1)
     wm.compositor = compositor_id
     wm.shm = shm_id
-    for cmd in wm.config.startup {
-        spawn(cmd)
+    // Read the path now: after an upgrade the link would point at the deleted old binary.
+    let program = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    let state = session_path()
+    if state is .Some(path) {
+        wm.resume = parse_session(std.sys.Fs.read_text(path) ?? "")
+    }
+    let saved = ""
+    if !restarted {
+        for cmd in wm.config.startup {
+            spawn(cmd)
+        }
     }
 
     // Waiting with a timeout keeps the bar's clock running while river is quiet.
@@ -215,6 +261,14 @@ fn session(fd: std.os.Fd) needs { Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, s
             due = std.sys.Clock.now() + STATUS_EVERY
         }
         present(fd, mut wm, mut pools, mut out)?
+        if state is .Some(path) && wm.snapshot() is .Some(now) {
+            if now != saved {
+                if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(now).view_of())).is_err() {
+                    std.sys.Stdio.eprintln("phlegethon: cannot write $path")
+                }
+                saved = now
+            }
+        }
         for cmd in wm.spawns {
             spawn(cmd)
         }
@@ -225,6 +279,15 @@ fn session(fd: std.os.Fd) needs { Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, s
             flush(fd, mut out)?
         }
         if wm.quit { break }
+        if wm.restart {
+            if program.is_empty() {
+                std.sys.Stdio.eprintln("phlegethon: cannot restart: program path unknown")
+                wm.restart = false
+            } else {
+                restart(program)
+                break
+            }
+        }
         let now = std.sys.Clock.now()
         let wait: Option<u64> = if wm.bar_on() { .Some(if due > now { due - now } else { 0 }) } else { .None }
         if std.sys.Poll.wait(mut poller, mut events, wait)? == 0 { continue }
@@ -242,9 +305,14 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             std.sys.Stdio.write_out(default_config())?
             return 0
         }
+        if std.os.args().contains("--print-theme") {
+            std.sys.Stdio.write_out(default_theme())?
+            return 0
+        }
         let fd = std.sys.Unix.connect(socket_path()?)?
         defer std.sys.Net.close_quiet(move fd)
-        provide { Sys } { session(fd)? }
+        let restarted = std.os.args().contains("--restarted")
+        provide { Gfx, Sys } { session(fd, restarted)? }
         0
     } catch {
         Startup { why } => {

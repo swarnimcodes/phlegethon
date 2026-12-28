@@ -13,6 +13,8 @@ pub struct Window {
     id: u32
     node: u32
     ws: u32
+    /// River's name for the window, the same after a restart.
+    identifier: str = ""
     app_id: str = ""
     title: str = ""
     floating: bool = false
@@ -37,6 +39,8 @@ pub struct Window {
 pub struct Output {
     id: u32
     layer: u32 = 0
+    /// The bound `wl_output`, or zero.
+    wl: u32 = 0
     ws: u32
     area: Rect
     /// The area left over by panels, if layer shell reported one.
@@ -118,6 +122,14 @@ pub struct Wm {
     bars: Vec<Bar>
     shm_jobs: Vec<ShmJob>
     status: str = ""
+    /// Connector names, such as `eDP-1`, by output id.
+    output_names: Map<u32, str>
+    /// State from before a restart, still to be applied.
+    resume: Session
+    restart: bool = false
+    /// The active workspace as of the last manage sequence, and the one before it (or zero).
+    current: u32 = 0
+    previous: u32 = 0
     free_ids: Vec<u32>
     spawns: Vec<str>
     reload: bool = false
@@ -146,6 +158,8 @@ pub fn Wm.open(move config: Config, manager: u32, xkb: u32, layer: u32, version:
         spawns: [],
         bars: [],
         shm_jobs: [],
+        output_names: Map.new(),
+        resume: Session.none(),
     }
     wm.reset_layouts()
     wm
@@ -356,6 +370,10 @@ pub fn Wm.set_config(mut wm: Wm, move config: Config, mut out: std.bytes.Bytes) 
     wm.keys = []
     wm.config = config
     wm.reset_layouts()
+    for o in wm.outputs.clone() {
+        wm.apply_monitor(o.id)
+        wm.claim_workspace(o.id)
+    }
     for s in wm.seats.clone() {
         wm.bind_seat(s.id, mut out)
     }
@@ -427,8 +445,11 @@ fn Wm.manager_event(mut wm: Wm, m: Msg, mut out: std.bytes.Bytes) {
         }
         1 => wm.quit = true,
         2 => {
+            wm.settle()
             wm.follow_pointer()
+            wm.resume_windows()
             wm.click_bars()
+            wm.remember_workspace()
             wm.manage(mut out)
         }
         3 => wm.render_sequence(mut out),
@@ -470,6 +491,7 @@ fn Wm.window_event(mut wm: Wm, i: u64, m: Msg, mut out: std.bytes.Bytes) {
                 if wm.seats[s].id == seat { wm.start_op(s, id, m.opcode == 8) }
             }
         }
+        17 => wm.windows[i].identifier = m.text(0),
         12 => wm.windows[i].fullscreen = true,
         13 => wm.windows[i].fullscreen = false,
         _ => {}
@@ -481,12 +503,15 @@ fn Wm.output_event(mut wm: Wm, i: u64, m: Msg, mut out: std.bytes.Bytes) {
         0 => {
             let o = wm.outputs[i]
             if o.layer != 0 { send0(mut out, o.layer, 0) }
+            if o.wl != 0 { send0(mut out, o.wl, 0) }
+            let _ = wm.output_names.remove(o.id)
             send0(mut out, o.id, 0)
             wm.outputs.retain { x => x.id != o.id }
             if wm.active == o.id {
                 wm.active = if wm.outputs.is_empty() { 0 } else { wm.outputs[0].id }
             }
         }
+        1 => wm.bind_wl_output(i, m.uint(0), mut out),
         2 => {
             wm.outputs[i].area.x = m.int(0)
             wm.outputs[i].area.y = m.int(1)
@@ -577,6 +602,12 @@ pub fn Wm.handle(mut wm: Wm, m: Msg, mut out: std.bytes.Bytes) {
     for i in 0..wm.outputs.len() {
         if wm.outputs[i].layer == object && m.opcode == 0 {
             wm.outputs[i].usable = .Some(Rect { x: m.int(0), y: m.int(1), w: m.int(2), h: m.int(3) })
+            return
+        }
+    }
+    for i in 0..wm.outputs.len() {
+        if wm.outputs[i].wl == object {
+            if m.opcode == 4 { wm.name_output(i, m.text(0), mut out) }
             return
         }
     }

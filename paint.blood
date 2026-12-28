@@ -1,0 +1,107 @@
+/// Turns the bar's drawing operations into pixels, with Cairo and Pango so that any installed
+/// font and any script work. Used by `main.blood` only; the model just says what to draw.
+namespace phlegethon
+
+extern service Gfx {
+    fn surface_new(format: i32, width: i32, height: i32) -> u64 = "cairo_image_surface_create"
+    fn surface_data(surface: u64) -> u64 = "cairo_image_surface_get_data"
+    fn surface_flush(surface: u64) = "cairo_surface_flush"
+    fn surface_free(surface: u64) = "cairo_surface_destroy"
+    fn context_new(surface: u64) -> u64 = "cairo_create"
+    fn context_free(context: u64) = "cairo_destroy"
+    fn set_color(context: u64, r: f64, g: f64, b: f64) = "cairo_set_source_rgb"
+    fn rectangle(context: u64, x: f64, y: f64, width: f64, height: f64) = "cairo_rectangle"
+    fn fill(context: u64) = "cairo_fill"
+    fn move_to(context: u64, x: f64, y: f64) = "cairo_move_to"
+    fn layout_new(context: u64) -> u64 = "pango_cairo_create_layout"
+    fn layout_show(context: u64, layout: u64) = "pango_cairo_show_layout"
+    fn layout_set_font(layout: u64, font: u64) = "pango_layout_set_font_description"
+    fn layout_set_text(layout: u64, text: [u8]) = "pango_layout_set_text"
+    fn layout_set_width(layout: u64, width: i32) = "pango_layout_set_width"
+    fn layout_set_ellipsize(layout: u64, mode: i32) = "pango_layout_set_ellipsize"
+    fn layout_set_single_line(layout: u64, on: i32) = "pango_layout_set_single_paragraph_mode"
+    fn layout_size(layout: u64, @ptr mut width: [i32], @ptr mut height: [i32]) = "pango_layout_get_pixel_size"
+    fn font_new(@ptr description: [u8]) -> u64 = "pango_font_description_from_string"
+    fn font_free(font: u64) = "pango_font_description_free"
+    fn unref(object: u64) = "g_object_unref"
+}
+
+const RGB24: i32 = 1
+const PANGO_SCALE: i32 = 1024
+const ELLIPSIZE_END: i32 = 3
+
+fn set_rgb(context: u64, rgb: u32) needs { Gfx } {
+    let r = ((rgb >> 16) & 0xff).to_f64() / 255.0
+    let g = ((rgb >> 8) & 0xff).to_f64() / 255.0
+    let b = (rgb & 0xff).to_f64() / 255.0
+    Gfx.set_color(context, r, g, b)
+}
+
+fn fill_rect(context: u64, x: i32, width: i32, height: i32, color: u32) needs { Gfx } {
+    set_rgb(context, color)
+    Gfx.rectangle(context, x.to_f64(), 0.0, width.to_f64(), height.to_f64())
+    Gfx.fill(context)
+}
+
+/// A Pango font description from a theme setting such as `Inter 11`.
+fn load_font(description: str) -> u64 needs { Gfx } {
+    let bytes = std.bytes.of_str(description)
+    bytes.push(0)
+    Gfx.font_new(bytes.view_of())
+}
+
+/// Puts `text` in the layout and answers its width in pixels, at most `room` if that is set.
+fn set_text(layout: u64, font: u64, text: str, room: i32) -> (i32, i32) needs { Gfx } {
+    Gfx.layout_set_font(layout, font)
+    Gfx.layout_set_width(layout, if room < 0 { -1 } else { room * PANGO_SCALE })
+    let bytes = std.bytes.of_str(text)
+    Gfx.layout_set_text(layout, bytes.view_of())
+    let w: Vec<i32> = [0]
+    let h: Vec<i32> = [0]
+    Gfx.layout_size(layout, mut w.items.slice_mut(0, 1), mut h.items.slice_mut(0, 1))
+    (w[0], h[0])
+}
+
+fn show_at(context: u64, layout: u64, x: i32, y: i32, color: u32) needs { Gfx } {
+    set_rgb(context, color)
+    Gfx.move_to(context, x.to_f64(), y.to_f64())
+    Gfx.layout_show(context, layout)
+}
+
+/// Draws `ops` and writes the XRGB8888 pixels into the shared memory `memory` at `offset`.
+fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, ui: str, mono: str) needs { Gfx, Sys } {
+    let surface = Gfx.surface_new(RGB24, width, height)
+    let context = Gfx.context_new(surface)
+    let layout = Gfx.layout_new(context)
+    Gfx.layout_set_single_line(layout, 1)
+    Gfx.layout_set_ellipsize(layout, ELLIPSIZE_END)
+    let ui_font = load_font(ui)
+    let mono_font = load_font(mono)
+    for op in ops {
+        match op {
+            .Fill { x, w, color } => fill_rect(context, x, w, height, color),
+            .Label { x, w, text, color } => {
+                let (tw, th) = set_text(layout, mono_font, text, -1)
+                show_at(context, layout, x + (w - tw) / 2, (height - th) / 2, color)
+            }
+            .Line { x, title, status, title_color, status_color } => {
+                let (sw, sh) = set_text(layout, mono_font, status, -1)
+                let right = width - PAD - sw
+                show_at(context, layout, right, (height - sh) / 2, status_color)
+                let room = right - PAD - x
+                if room > 0 && !title.is_empty() {
+                    let (_, th) = set_text(layout, ui_font, title, room)
+                    show_at(context, layout, x, (height - th) / 2, title_color)
+                }
+            }
+        }
+    }
+    Gfx.surface_flush(surface)
+    let size = (width * height * 4).to_u32().to_u64()
+    let _ = Sys.pwrite(memory, Gfx.surface_data(surface), size, offset.to_i64())
+    Gfx.font_free(ui_font)
+    Gfx.font_free(mono_font)
+    Gfx.unref(layout)
+    Gfx.context_free(context)
+    Gfx.surface_free(surface)
+}

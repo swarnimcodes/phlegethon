@@ -93,3 +93,18 @@ test "only a moving pointer takes focus" {
     wm.handle(event(MANAGER, 2, []), mut out)
     assert wm.focused() == FIRST
 }
+
+test "the previous workspace toggles between the last two" {
+    let out = std.bytes.Bytes.new()
+    let wm = two_windows(mut out)?
+    wm.config.binds.push(Bind { mods: 0, keysym: 0, action: .PreviousWorkspace })
+    let back = wm.config.binds.len() - 1
+    // Bind 1 is `workspace, 2`.
+    wm.run(1)
+    wm.handle(event(MANAGER, 2, []), mut out)
+    for expected in [1u32, 2, 1] {
+        wm.run(back)
+        wm.handle(event(MANAGER, 2, []), mut out)
+        assert wm.active_ws() == expected
+    }
+}

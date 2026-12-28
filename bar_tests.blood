@@ -21,11 +21,11 @@ test "the bar takes its height from the windows" {
         _ => 0,
     }
     assert size == 1000 * 24 * 4 * 2
-    let written = match wm.shm_jobs[1] {
-        .Write { pixels, .. } => pixels.len(),
+    let drawn = match wm.shm_jobs[1] {
+        .Paint { width, .. } => width,
         _ => 0,
     }
-    assert written == 1000 * 24 * 4
+    assert drawn == 1000
 }
 
 test "an unchanged bar is not redrawn" {
@@ -59,4 +59,13 @@ test "turning the bar off destroys it" {
     wm.handle(event(MANAGER, 2, []), mut out)
     assert wm.bars.is_empty()
     assert wm.windows[0].rect.y == 0
+}
+
+test "a large font makes a taller bar" {
+    let out = std.bytes.Bytes.new()
+    let wm = with_bar(mut out)?
+    wm.config.theme.font = "Inter 20"
+    wm.handle(event(MANAGER, 2, []), mut out)
+    assert wm.bars[0].height == 42
+    assert wm.windows[0].rect.y == 42
 }

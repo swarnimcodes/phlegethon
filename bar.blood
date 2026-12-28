@@ -2,19 +2,28 @@
 /// No I/O: the memory is described by `ShmJob`s that `main.blood` carries out.
 namespace phlegethon
 
+/// The bar is this tall unless the font needs more.
 pub const BAR_H: i32 = 24
 /// Width of one clickable workspace number.
 const CELL_W: i32 = 24
 const PAD: i32 = 10
-const BAR_BG: u32 = 0x1e1e2e
-const BAR_FG: u32 = 0xcdd6f4
 /// `wl_shm` format XRGB8888.
 const XRGB: u32 = 1
+
+/// What to draw in a bar. Colours are `0xRRGGBB`.
+pub enum DrawOp {
+    /// A full-height block.
+    Fill { x: i32, w: i32, color: u32 }
+    /// Text centred in the `w` pixels from `x`.
+    Label { x: i32, w: i32, text: str, color: u32 }
+    /// `status` against the right edge, and `title` in what is left after `x`.
+    Line { x: i32, title: str, status: str, title_color: u32, status_color: u32 }
+}
 
 pub enum ShmJob {
     /// New memory for `pool`, whose descriptor goes to river with the next flush.
     Create { pool: u32, size: u64 }
-    Write { pool: u32, offset: u64, pixels: std.bytes.Bytes }
+    Paint { pool: u32, offset: u64, width: i32, ops: Vec<DrawOp> }
     Destroy { pool: u32 }
 }
 
@@ -28,6 +37,7 @@ pub struct Bar {
     front: u32
     back: u32
     width: i32
+    height: i32
     x: i32 = 0
     y: i32 = 0
     flip: bool = false
@@ -35,6 +45,17 @@ pub struct Bar {
     shown: str = ""
     /// Workspaces drawn, left to right.
     cells: Vec<u32>
+}
+
+/// Tall enough for the theme's fonts, taking the number that ends a setting as its point size.
+pub fn Wm.bar_height(wm: Wm) -> i32 {
+    let height = BAR_H
+    for font in [wm.config.theme.font.clone(), wm.config.theme.mono_font.clone()] {
+        let words = font.split(" ")
+        let points = std.num.parse_u64(words[words.len() - 1]) ?? 0
+        if points <= 72 { height = std.num.max(height, points.to_u32().to_i32() * 2 + 2) }
+    }
+    height
 }
 
 pub fn Wm.bar_on(wm: Wm) -> bool {
@@ -45,7 +66,8 @@ pub fn Wm.bar_on(wm: Wm) -> bool {
 pub fn Wm.work_area(wm: Wm, o: Output) -> Rect {
     let area = o.usable ?? o.area
     if !wm.bar_on() { return area }
-    Rect { y: area.y + BAR_H, h: std.num.max(area.h - BAR_H, 1), ..area }
+    let height = wm.bar_height()
+    Rect { y: area.y + height, h: std.num.max(area.h - height, 1), ..area }
 }
 
 fn Wm.create_bar(mut wm: Wm, output: u32, width: i32, mut out: std.bytes.Bytes) {
@@ -56,7 +78,8 @@ fn Wm.create_bar(mut wm: Wm, output: u32, width: i32, mut out: std.bytes.Bytes) 
     let node = wm.new_id()
     send1(mut out, shell, 1, node)
 
-    let frame = width * BAR_H * 4
+    let height = wm.bar_height()
+    let frame = width * height * 4
     let pool = wm.new_id()
     send2i(mut out, wm.shm, 0, pool.to_i32(), frame * 2)
     wm.shm_jobs.push(.Create { pool, size: (frame * 2).to_u32().to_u64() })
@@ -67,12 +90,12 @@ fn Wm.create_bar(mut wm: Wm, output: u32, width: i32, mut out: std.bytes.Bytes) 
         put_u32(mut out, id)
         put_i32(mut out, i * frame)
         put_i32(mut out, width)
-        put_i32(mut out, BAR_H)
+        put_i32(mut out, height)
         put_i32(mut out, width * 4)
         put_u32(mut out, XRGB)
         end_msg(mut out, at)
     }
-    wm.bars.push(Bar { output, surface, shell, node, pool, front, back, width, cells: [] })
+    wm.bars.push(Bar { output, surface, shell, node, pool, front, back, width, height, cells: [] })
 }
 
 fn Wm.destroy_bar(mut wm: Wm, i: u64, mut out: std.bytes.Bytes) {
@@ -92,7 +115,7 @@ fn Wm.sync_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
     let i: u64 = 0
     while i < wm.bars.len() {
         let keep = wm.bar_on() && (if wm.output_index(wm.bars[i].output) is .Some(o) {
-            (wm.outputs[o].usable ?? wm.outputs[o].area).w == wm.bars[i].width
+            (wm.outputs[o].usable ?? wm.outputs[o].area).w == wm.bars[i].width && wm.bars[i].height == wm.bar_height()
         } else {
             false
         })
@@ -109,10 +132,14 @@ fn Wm.sync_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
     }
 }
 
-/// Workspaces worth showing: those with windows and those on an output.
-fn Wm.bar_cells(wm: Wm) -> Vec<u32> {
+/// Workspaces worth showing on `output`: those with windows or on screen, leaving out the
+/// ones that belong to another monitor.
+fn Wm.bar_cells(wm: Wm, output: u32) -> Vec<u32> {
     let cells: Vec<u32> = []
     for ws in 1..=WORKSPACES {
+        if wm.home(ws) is .Some(h) {
+            if h != output { continue }
+        }
         let used = wm.output_of(ws).is_some()
         for w in wm.windows {
             if w.ws == ws { used = true }
@@ -122,59 +149,9 @@ fn Wm.bar_cells(wm: Wm) -> Vec<u32> {
     cells
 }
 
-fn printable(s: str) -> Vec<u8> {
-    let out: Vec<u8> = []
-    let unknown: u8 = '?'
-    for c in s.chars() {
-        out.push(if c >= 32 && c < 127 { c.to_u8() } else { unknown })
-    }
-    out
-}
-
-fn blend(bg: u32, fg: u32, a: u32) -> u32 {
-    let out: u32 = 0
-    for shift in [16u32, 8, 0] {
-        out |= ((((bg >> shift) & 0xff) * (15 - a) + ((fg >> shift) & 0xff) * a) / 15) << shift
-    }
-    out
-}
-
-/// Draws `text` with its left edge at `x`, clipped to the canvas.
-fn draw_text(mut canvas: Vec<u32>, width: i32, x: i32, text: [u8]) {
-    let font = glyphs()
-    let top = (BAR_H - GLYPH_H) / 2
-    let per_glyph = (GLYPH_W * GLYPH_H + 1).to_u32().to_u64()
-    for k in 0..text.len() {
-        let base = (text[k] - 32).to_u64() * per_glyph
-        let left = x + k.to_u32().to_i32() * GLYPH_W
-        for row in 0..GLYPH_H {
-            for col in 0..GLYPH_W {
-                let px = left + col
-                if px < 0 || px >= width { continue }
-                let c = font.byte(base + (row * GLYPH_W + col).to_u32().to_u64())
-                let a: u8 = if c <= '9' { c - '0' } else { c - 'a' + 10 }
-                if a == 0 { continue }
-                let at = ((top + row) * width + px).to_u32().to_u64()
-                canvas[at] = blend(canvas[at], BAR_FG, a.to_u32())
-            }
-        }
-    }
-}
-
-fn fill(mut canvas: Vec<u32>, width: i32, x: i32, w: i32, color: u32) {
-    for row in 0..BAR_H {
-        for col in x..std.num.min(x + w, width) {
-            canvas[(row * width + col).to_u32().to_u64()] = color
-        }
-    }
-}
-
-fn text_width(text: [u8]) -> i32 {
-    text.len().to_u32().to_i32() * GLYPH_W
-}
-
 /// Positions the bars and commits a new buffer for each whose content changed.
 fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
+    let bar_height = wm.bar_height()
     for i in 0..wm.bars.len() {
         let .Some(at) = wm.output_index(wm.bars[i].output) else { continue }
         let o = wm.outputs[at]
@@ -184,53 +161,58 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
         send2i(mut out, wm.bars[i].node, 1, area.x, area.y)
         send0(mut out, wm.bars[i].node, 2)
 
-        let cells = wm.bar_cells()
+        let cells = wm.bar_cells(o.id)
         let visible: Vec<bool> = []
         for ws in cells {
             visible.push(wm.output_of(ws).is_some())
         }
         let focus = wm.focused_on(o.ws)
-        let title = if wm.window_index(focus) is .Some(w) { wm.windows[w].title.clone() } else { "" }
-        let accent = wm.config.border_focused >> 8
-        let other = wm.config.border_unfocused >> 8
+        let title = if wm.is_unknown_monitor(o.id) {
+            let name = wm.output_names.lookup(o.id) ?? ""
+            "New monitor $name: add monitor and workspace_output lines for it to the config"
+        } else if wm.window_index(focus) is .Some(w) {
+            wm.windows[w].title.clone()
+        } else {
+            ""
+        }
+        // The bar is opaque, so alpha is dropped.
+        let theme = wm.config.theme.clone()
+        let accent = theme.accent >> 8
+        let other = theme.surface >> 8
+        let fg = theme.text >> 8
+        let muted = theme.muted >> 8
         let active = wm.active == o.id
         let width = wm.bars[i].width
-        let key = "$width ${o.ws} $active $accent $other ${std.text.show(cells.len())} "
+        let key = "$width ${o.ws} $active $theme ${cells.len()} "
         for k in 0..cells.len() {
             key.push("${cells[k]}:${visible[k]},")
         }
         key.push("${wm.status}\n$title")
         if key == wm.bars[i].shown { continue }
 
-        let canvas = Vec.filled<u32>((width * BAR_H).to_u32().to_u64(), BAR_BG)
+        let ops: Vec<DrawOp> = [.Fill { x: 0, w: width, color: theme.background >> 8 }]
         let x: i32 = 0
         for k in 0..cells.len() {
             let ws = cells[k]
-            if ws == o.ws {
-                fill(mut canvas, width, x, CELL_W, if active { accent } else { other })
-            } else if visible[k] {
-                fill(mut canvas, width, x, CELL_W, other)
+            let ink = if ws == o.ws && active {
+                readable_on(theme.accent) >> 8
+            } else if ws == o.ws || visible[k] {
+                fg
+            } else {
+                muted
             }
-            let zero: u8 = '0'
-            let digit: Vec<u8> = [zero + ws.to_u8()]
-            draw_text(mut canvas, width, x + (CELL_W - GLYPH_W) / 2, digit.view_of())
+            if ws == o.ws {
+                ops.push(.Fill { x, w: CELL_W, color: if active { accent } else { other } })
+            } else if visible[k] {
+                ops.push(.Fill { x, w: CELL_W, color: other })
+            }
+            ops.push(.Label { x, w: CELL_W, text: "$ws", color: ink })
             x += CELL_W
         }
-        let status = printable(wm.status)
-        let right = width - PAD - text_width(status.view_of())
-        draw_text(mut canvas, width, right, status.view_of())
-        let name = printable(title)
-        let room = std.num.max(right - PAD - (x + PAD), 0) / GLYPH_W
-        let shown = std.num.min(name.len(), room.to_u32().to_u64())
-        draw_text(mut canvas, width, x + PAD, name.view_of()[0..shown])
-
-        let pixels = std.bytes.Bytes.with_capacity(canvas.len() * 4)
-        for p in canvas {
-            pixels.push_u32_le(p)
-        }
+        ops.push(.Line { x: x + PAD, title: title.clone(), status: wm.status.clone(), title_color: fg, status_color: muted })
         let flip = wm.bars[i].flip
-        let frame = (width * BAR_H * 4).to_u32().to_u64()
-        wm.shm_jobs.push(.Write { pool: wm.bars[i].pool, offset: if flip { frame } else { 0 }, pixels })
+        let frame = (width * bar_height * 4).to_u32().to_u64()
+        wm.shm_jobs.push(.Paint { pool: wm.bars[i].pool, offset: if flip { frame } else { 0 }, width, ops })
         let buffer = if flip { wm.bars[i].back } else { wm.bars[i].front }
         let surface = wm.bars[i].surface
         send0(mut out, wm.bars[i].shell, 2)
@@ -243,7 +225,7 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
         put_i32(mut out, 0)
         put_i32(mut out, 0)
         put_i32(mut out, width)
-        put_i32(mut out, BAR_H)
+        put_i32(mut out, bar_height)
         end_msg(mut out, damage)
         send0(mut out, surface, 6)
         wm.bars[i].flip = !flip

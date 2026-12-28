@@ -1,0 +1,63 @@
+namespace phlegethon
+
+fn text_event(object: u32, opcode: u32, text: str) -> Msg {
+    let b = std.bytes.Bytes.new()
+    put_str(mut b, text)
+    Msg { object, opcode, body: std.bytes.Bytes.into_vec(move b) }
+}
+
+/// A restarted window manager: river reports the two windows again, under new object ids.
+fn restarted(saved: str, mut out: std.bytes.Bytes) -> Wm fails { BadLine } {
+    let config = parse_config("gaps 0\nborder_width 0\nratio 50")?
+    let wm = Wm.open(move config, MANAGER, 11, 0, 4, 20)
+    wm.resume = parse_session(saved)
+    wm.handle(event(MANAGER, 7, [OUTPUT]), mut out)
+    wm.handle(event(OUTPUT, 3, [1000, 600]), mut out)
+    wm.handle(event(MANAGER, 6, [FIRST]), mut out)
+    wm.handle(text_event(FIRST, 17, "one"), mut out)
+    wm.handle(event(MANAGER, 6, [SECOND]), mut out)
+    wm.handle(text_event(SECOND, 17, "two"), mut out)
+    wm.handle(event(MANAGER, 2, []), mut out)
+    wm
+}
+
+test "a restart puts windows back" {
+    let out = std.bytes.Bytes.new()
+    let before = two_windows(mut out)?
+    before.handle(text_event(FIRST, 17, "one"), mut out)
+    before.handle(text_event(SECOND, 17, "two"), mut out)
+    before.output_names.insert(OUTPUT, "eDP-1")
+    before.windows[0].ws = 3
+    before.windows[1].floating = true
+    before.windows[1].float = Rect { x: 10, y: 20, w: 300, h: 200 }
+    before.layouts[3] = .Monocle
+    before.ratios[3] = 70
+    before.outputs[0].ws = 3
+    before.current = 3
+    before.previous = 1
+    let saved = before.snapshot() ?? ""
+
+    let wm = restarted(saved, mut out)?
+    // Nothing is written until the monitor has been named and restored.
+    assert wm.snapshot().is_none()
+    wm.handle(event(OUTPUT, 1, [50]), mut out)
+    wm.handle(text_event(wm.outputs[0].wl, 4, "eDP-1"), mut out)
+    wm.handle(event(MANAGER, 2, []), mut out)
+    assert wm.windows[0].ws == 3
+    assert wm.windows[1].floating
+    assert wm.windows[1].float == Rect { x: 10, y: 20, w: 300, h: 200 }
+    assert wm.layouts[3] == .Monocle
+    assert wm.ratios[3] == 70
+    assert wm.active_ws() == 3
+    assert wm.previous == 1
+}
+
+test "state from another login or a damaged file is ignored" {
+    let out = std.bytes.Bytes.new()
+    for saved in ["phlegethon 1\nwindow 4 false false 0 0 0 0 gone\nworkspace 1 tall 70\n", "nonsense"] {
+        let wm = restarted(saved, mut out)?
+        assert wm.windows[0].ws == 1
+        assert wm.layouts[1] == .Bsp
+        assert wm.snapshot().is_some()
+    }
+}

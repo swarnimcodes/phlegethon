@@ -8,7 +8,7 @@ test "parses directives and binds" {
     assert c.binds[0].keysym == 0x71
     assert c.binds[1].action == Action.Spawn { cmd: "grim -g \"$(slurp)\" a,b.png" }
     assert c.workspace_layouts.lookup(3) == Option<Layout>.Some(.Monocle)
-    assert c.border_focused == 0x102030ff
+    assert c.focused_border() == 0x102030ff
 }
 
 test "rejects a bad line with its number" {

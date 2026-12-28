@@ -1,0 +1,122 @@
+/// Monitor names, their configured modes, and which workspaces live on which monitor.
+namespace phlegethon
+
+/// Version of `wl_output` that reports the connector name.
+const WL_OUTPUT_VERSION: u32 = 4
+
+/// The connected output that `ws` is assigned to. `.None` when it is unassigned or its
+/// monitor is absent, which lets any output show it.
+pub fn Wm.home(wm: Wm, ws: u32) -> Option<u32> {
+    let .Some(name) = wm.config.workspace_outputs.lookup(ws) else { return .None }
+    for o in wm.outputs {
+        if wm.output_names.lookup(o.id) is .Some(n) {
+            if n == name { return .Some(o.id) }
+        }
+    }
+    .None
+}
+
+/// Whether the config names monitors, but not this one.
+pub fn Wm.is_unknown_monitor(wm: Wm, output: u32) -> bool {
+    let .Some(name) = wm.output_names.lookup(output) else { return false }
+    let any = false
+    for m in wm.config.monitors {
+        if m.name == name { return false }
+        any = true
+    }
+    for ws in 1..=WORKSPACES {
+        if wm.config.workspace_outputs.lookup(ws) is .Some(n) {
+            if n == name { return false }
+            any = true
+        }
+    }
+    any
+}
+
+/// Binds the `wl_output` behind a river output, to learn its name.
+fn Wm.bind_wl_output(mut wm: Wm, i: u64, global: u32, mut out: std.bytes.Bytes) {
+    let id = wm.new_id()
+    let at = begin_msg(mut out, 2, 0)
+    put_u32(mut out, global)
+    put_str(mut out, "wl_output")
+    put_u32(mut out, WL_OUTPUT_VERSION)
+    put_u32(mut out, id)
+    end_msg(mut out, at)
+    wm.outputs[i].wl = id
+}
+
+/// A monitor has been identified: set its mode and give it one of its own workspaces.
+fn Wm.name_output(mut wm: Wm, i: u64, move name: str, mut out: std.bytes.Bytes) {
+    let id = wm.outputs[i].id
+    wm.output_names.insert(id, name)
+    wm.apply_monitor(id)
+    wm.claim_workspace(id)
+    wm.resume_output(i)
+    // `wl_output` events don't start a manage sequence by themselves.
+    send0(mut out, wm.manager, 3)
+}
+
+/// Asks `wlr-randr` for the configured mode of `output`, if there is one.
+fn Wm.apply_monitor(mut wm: Wm, output: u32) {
+    let .Some(name) = wm.output_names.lookup(output) else { return }
+    let command = ""
+    for m in wm.config.monitors {
+        if m.name != name { continue }
+        command = randr_command(m)
+    }
+    if !command.is_empty() { wm.spawns.push(command) }
+}
+
+/// `wlr-randr` only takes a refresh rate very close to the exact one (60 is refused for a
+/// 60.002 Hz panel), so the shell first looks up the listed rate nearest the one asked for.
+/// Every value in `m` was checked by the parser, so it is safe to hand to the shell.
+fn randr_command(m: Monitor) -> str {
+    let command = "wlr-randr --output ${m.name} --mode ${m.size}"
+    if !m.rate.is_empty() {
+        let script = r#"/^[^ ]/{on=($1==n)} on&&$1==s&&$2=="px,"{d=$3-r; if(d<0)d=-d; if(d<1&&(b==""||d<l)){b=$3;l=d}} END{print b==""?r:b}"#
+        command.push("@$(wlr-randr | awk -v n=${m.name} -v s=${m.size} -v r=${m.rate} '$script')Hz")
+    }
+    if !m.position.is_empty() { command.push(" --pos ${m.position}") }
+    command
+}
+
+/// Shows the first workspace assigned to `output`, unless it already shows one of them.
+fn Wm.claim_workspace(mut wm: Wm, output: u32) {
+    let .Some(i) = wm.output_index(output) else { return }
+    if wm.home(wm.outputs[i].ws) == Option<u32>.Some(output) { return }
+    for ws in 1..=WORKSPACES {
+        if wm.home(ws) == Option<u32>.Some(output) {
+            wm.outputs[i].ws = ws
+            break
+        }
+    }
+    wm.settle()
+}
+
+/// Gives every output that shows another monitor's workspace, or one already on screen,
+/// a workspace of its own.
+fn Wm.settle(mut wm: Wm) {
+    for i in 0..wm.outputs.len() {
+        let o = wm.outputs[i]
+        let elsewhere = if wm.home(o.ws) is .Some(h) { h != o.id } else { false }
+        let taken = false
+        for k in 0..i {
+            if wm.outputs[k].ws == o.ws { taken = true }
+        }
+        if elsewhere || taken { wm.outputs[i].ws = wm.free_workspace(o.id) }
+    }
+}
+
+/// A workspace not on screen for `output`: one of its own if possible.
+fn Wm.free_workspace(wm: Wm, output: u32) -> u32 {
+    let spare: u32 = 0
+    for ws in 1..=WORKSPACES {
+        if wm.output_of(ws).is_some() { continue }
+        if wm.home(ws) is .Some(h) {
+            if h == output { return ws }
+        } else if spare == 0 {
+            spare = ws
+        }
+    }
+    std.num.max(spare, 1)
+}

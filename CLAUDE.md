@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 @AGENTS.md
 
-phlegethon is a window manager for the river Wayland compositor (0.4+), written in Blood 0.0.25. It speaks the Wayland wire protocol itself: no libwayland, no C shim, nothing beyond Blood's standard library, apart from the few libc calls declared in `system.blood` (each must also be listed under `ffi` in `package.blood`). `README.md` covers features, default keys and known gaps.
+phlegethon is a window manager for the river Wayland compositor (0.4+), written in Blood 0.0.25. It speaks the Wayland wire protocol itself: no libwayland and no C shim. Beyond Blood's standard library it calls only the libc functions in `system.blood` and Cairo and Pango in `paint.blood`; every symbol and library must also be listed under `ffi` in `package.blood`. `README.md` covers features, default keys and known gaps.
 
 ## Commands
 
@@ -20,7 +20,7 @@ river -c ./phlegethon                         # full session from a TTY, or a ne
 
 ## Architecture
 
-The core is a state machine from river's events to request bytes, with all I/O kept in `main.blood` and `system.blood`:
+The core is a state machine from river's events to request bytes, with all I/O kept in `main.blood`, `system.blood` and `paint.blood`:
 
 1. `main.blood` binds the globals, then loops: flush `out`, run queued `spawns` and `reload`, receive, `next_msg`, `Wm.handle(m, mut out)`.
 2. `Wm.handle` (`state.blood`) dispatches on the object id (display, manager, window, output, seat, layer object, then key or pointer binding) and then on the opcode. Side effects are never performed here: they are left in `wm.spawns`, `wm.reload`, `wm.quit` and `wm.error`.
@@ -40,15 +40,25 @@ There are no generated bindings. Every request and event is a bare opcode number
 
 ### Bar
 
-`bar.blood` draws into its own canvas and queues `ShmJob`s in `wm.shm_jobs`; `present` in `main.blood` carries them out before flushing, attaching new memory descriptors to the bytes. It is off until `wm.compositor` and `wm.shm` are set, which the older tests leave at zero. Use `Wm.work_area`, not an output's area, to position windows. `font.blood` is generated data.
+`bar.blood` describes each bar as `DrawOp`s and queues `ShmJob`s in `wm.shm_jobs`; `present` in `main.blood` carries them out (drawing with `paint.blood`) before flushing, attaching new memory descriptors to the bytes. It is off until `wm.compositor` and `wm.shm` are set, which the older tests leave at zero. Use `Wm.work_area`, not an output's area, to position windows.
 
-To check it visually, run `river -c <script that execs ./phlegethon>` inside a session, then `grim` with `WAYLAND_DISPLAY` set to the nested display.
+To check it visually, run `river -c <script that execs ./phlegethon>` inside a session, then `grim` with `WAYLAND_DISPLAY` set to the nested display. `WLR_WL_OUTPUTS=2` gives it two monitors, and `wlr-randr --output WL-2 --off` unplugs one.
 
 ### Model
 
 - `wm.windows` order is the tiling order, so moving a window means reordering it (`Wm.swap`).
 - `wm.history` is focus order, most recent last. The focused window is derived from it and the active output's workspace.
-- Each output shows one of nine workspaces. `wm.layouts` and `wm.ratios` are indexed by workspace number, with slot 0 unused.
+- Each output shows one of nine workspaces. A workspace with a `Wm.home` (assigned to a connected monitor) may only be shown there, and `Wm.settle` enforces that at each manage sequence.
+- Output names arrive from `wl_output`, after the output itself.
+- `wm.layouts` and `wm.ratios` are indexed by workspace number, with slot 0 unused.
+
+### Restarts
+
+`session.blood` turns the model into text and back; `main.blood` writes it to `$XDG_RUNTIME_DIR/phlegethon-<display>.state` on change and reads it at startup. State that should survive a restart must be added to both `Wm.snapshot` and `parse_session`. Windows are matched by river's `identifier`, and monitors by name, which arrives after the first manage sequence.
+
+### Theme
+
+Colours and fonts come only from `wm.config.theme` (`theme.blood`), loaded from its own file beside the config. Do not hard-code a colour; add a semantic field to `Theme` if none fits.
 
 ### Adding a key action or config directive
 

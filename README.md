@@ -3,22 +3,24 @@
 A window manager for the [river](https://codeberg.org/river/river) Wayland compositor, written in
 [Blood](https://github.com/anomalyco/blood) and inspired by [rhine](https://codeberg.org/Sivecano/rhine).
 
-It speaks the Wayland wire protocol itself: no libwayland, no C shim, no dependencies beyond
-Blood's standard library.
+It speaks the Wayland wire protocol itself: no libwayland and no C shim. The only libraries
+beyond Blood's standard library are Cairo and Pango, which draw the bar's text.
 
 ## Features
 
 - Layouts per workspace: `bsp`, `tall` (master and stack), `monocle`, `scrolling`
-- Nine workspaces, one shown per output
+- Nine workspaces, one shown per output, optionally assigned to monitors
 - Floating and fullscreen windows; move and resize with Super + left/right drag
 - Focus follows the pointer, but only when the pointer actually moves
 - A built-in bar: clickable workspaces, window title, battery and clock (`bar false` turns it off)
 - Layer shell (bars, launchers) with exclusive zones
 - Plain-text config, reloadable in place
+- Restarts in place: windows, layouts and workspaces stay as they were
 
 ## Build
 
-Needs Linux, river 0.4 or newer, Clang 16+ and Blood 0.0.25.
+Needs Linux, river 0.4 or newer, Clang 16+, Blood 0.0.25, Cairo and Pango. The default fonts
+are Inter and JetBrains Mono.
 
 ```sh
 blood test
@@ -46,6 +48,29 @@ phlegethon --print-config > ~/.config/phlegethon/config
 
 Super+Shift+R reloads it. A bad line is reported with its number and the built-in config is used.
 
+Monitors, named as `wlr-randr` lists them, can be given a mode, a position and workspaces.
+Setting a mode needs `wlr-randr` and `awk`.
+
+```
+monitor eDP-1 1920x1200@60 0,0
+monitor HDMI-A-1 2560x1440@144 1920,0
+workspace_output 1-4 eDP-1
+workspace_output 5-9 HDMI-A-1
+```
+
+While a monitor is unplugged its workspaces are available on the others, and they return to it
+when it is plugged in again. Once the config names any monitor, the bar on an unlisted one says
+so and gives its name.
+
+Colors and fonts live in one place, `~/.config/phlegethon/theme`, and are used by the borders and the
+bar. Super+Shift+R reloads it along with the config.
+
+`theme tokyonight`, `theme kanagawa` or `theme phlegethon` picks a whole palette.
+
+```sh
+phlegethon --print-theme > ~/.config/phlegethon/theme
+```
+
 Default keys (the config file is the full list):
 
 | Keys | Action |
@@ -53,12 +78,14 @@ Default keys (the config file is the full list):
 | Super+Return / Super+D | `foot` / `fuzzel` |
 | Super+Q | close window |
 | Super+H J K L | focus left, down, up, right (add Shift to move) |
-| Super+Tab / Super+Shift+Return | next window / promote to master |
+| Super+Tab | previous workspace |
+| Super+Shift+Return | promote to master |
 | Super+F / Super+V | fullscreen / float |
 | Super+Space, or Super+T B M S | cycle layout, or pick one |
 | Super+, / Super+. | shrink / grow the split |
 | Super+1..9 | workspace (add Shift to send the window) |
 | Super+O | next output |
+| Super+Shift+R / Super+Ctrl+R | reload config / restart |
 | Super+Shift+E | exit |
 
 ## Layout of the source
@@ -67,10 +94,13 @@ Default keys (the config file is the full list):
 |---|---|
 | `wire.blood` | Wayland message encoding and decoding |
 | `config.blood`, `default_config.blood` | config parser and built-in config |
+| `theme.blood` | colors and the theme file |
 | `layout.blood` | tiling, as pure functions |
 | `state.blood`, `actions.blood` | the model: river's events and key actions |
 | `emit.blood` | manage and render sequences |
-| `bar.blood`, `font.blood` | the built-in bar and its glyphs |
+| `monitors.blood` | monitor names, modes and workspace assignment |
+| `session.blood` | the state kept across a restart |
+| `bar.blood`, `paint.blood` | the built-in bar, and drawing it with Cairo and Pango |
 | `main.blood` | the socket, globals, clock and spawning |
 | `system.blood` | libc calls for shared memory and passing it to river |
 
@@ -79,7 +109,8 @@ Only `main.blood` and `system.blood` do I/O, so the tests drive the window manag
 ## Not done
 
 - No IPC, window rules, animations or pinned windows
-- The bar is drawn at scale 1, shows only ASCII, and has no tray, volume or network
+- The bar is drawn at scale 1 and has no tray, volume or network
 - Interactive resize always drags the bottom-right corner
-- Multiple monitors are handled but have not been tested
+- Multiple monitors have only been tested in a nested river, not on real hardware
+- No setup screen for a new monitor; edit the config
 - Input devices and monitor modes are left to other tools

@@ -1,0 +1,34 @@
+namespace phlegethon
+
+test "the printed theme is the default one" {
+    assert parse_theme(default_theme())? == Theme {}
+    assert parse_theme("font Iosevka Term 13")?.font == "Iosevka Term 13"
+}
+
+test "a theme changes only what it names" {
+    let t = parse_theme("# mine\naccent #00ff00\n")?
+    assert t.accent == 0x00ff00ff
+    assert t.background == Theme {}.background
+    for bad in ["accent green", "glow #000000", "accent"] {
+        let failed = try { let _ = parse_theme(bad)?; false } catch { BadLine { .. } => true }
+        assert failed
+    }
+}
+
+test "a palette is a starting point for later lines" {
+    let t = parse_theme("font Iosevka 12\ntheme kanagawa\naccent #ffa066")?
+    assert t.background == 0x1f1f28ff
+    assert t.accent == 0xffa066ff
+    assert t.font == "Iosevka 12"
+    let unknown = try { let _ = parse_theme("theme solarized")?; false } catch { BadLine { .. } => true }
+    assert unknown
+}
+
+test "borders follow the theme unless the config says otherwise" {
+    let c = parse_config("")?
+    c.theme.accent = 0x010203ff
+    assert c.focused_border() == 0x010203ff
+    assert c.unfocused_border() == c.theme.surface
+    let pinned = parse_config("border_focused #aabbcc")?
+    assert pinned.focused_border() == 0xaabbccff
+}

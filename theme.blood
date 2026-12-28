@@ -1,0 +1,95 @@
+/// The one place colours and fonts come from. The theme has its own file so that other programs, such as
+/// a launcher, can read it without knowing about the window manager's config.
+namespace phlegethon
+
+/// Colours as `0xRRGGBBAA`, named for what they are used for.
+@derive(Eq, Show)
+pub struct Theme {
+    /// Behind panels such as the bar.
+    background: u32 = 0x1e1e2eff
+    /// Raised or secondary areas, and the borders of unfocused windows.
+    surface: u32 = 0x45475aff
+    text: u32 = 0xcdd6f4ff
+    /// Secondary text.
+    muted: u32 = 0x9399b2ff
+    /// Whatever has focus or is selected.
+    accent: u32 = 0xe0533cff
+    /// Pango font descriptions: a family, then a size in points.
+    font: str = "Inter 11"
+    mono_font: str = "JetBrains Mono 11"
+}
+
+/// Used for anything the theme file leaves out. `phlegethon --print-theme` writes it out.
+pub fn default_theme() -> str {
+    r#"# phlegethon theme: one setting per line. Colours are #RRGGBB or #RRGGBBAA.
+# A palette to start from: phlegethon, tokyonight or kanagawa. Colour lines after it override
+# it, so remove the ones below when choosing another palette.
+# theme tokyonight
+# Behind panels such as the bar.
+background #1e1e2e
+# Secondary areas, and the borders of unfocused windows.
+surface #45475a
+text #cdd6f4
+# Secondary text.
+muted #9399b2
+# Whatever has focus or is selected.
+accent #e0533c
+# A family name, then a size. `fc-list : family` lists what is installed.
+font Inter 11
+# Numbers, such as the workspaces and the clock.
+mono_font JetBrains Mono 11
+"#
+}
+
+pub fn parse_theme(src: str) -> Theme fails { BadLine } {
+    let t = Theme {}
+    let lines = src.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let at = line.find(" ") ?? line.len()
+        let key: str = line[0..at]
+        let tail: str = line[at..]
+        let value = tail.trim()
+        let color = parse_color(value)
+        let ok = !value.is_empty()
+        match key {
+            "theme" => ok = use_palette(mut t, value),
+            "font" => t.font = value.clone(),
+            "mono_font" => t.mono_font = value.clone(),
+            "background" => if color is .Some(c) { t.background = c } else { ok = false },
+            "surface" => if color is .Some(c) { t.surface = c } else { ok = false },
+            "text" => if color is .Some(c) { t.text = c } else { ok = false },
+            "muted" => if color is .Some(c) { t.muted = c } else { ok = false },
+            "accent" => if color is .Some(c) { t.accent = c } else { ok = false },
+            _ => ok = false,
+        }
+        if !ok { fail BadLine { line: i + 1, text: line.clone() } }
+    }
+    t
+}
+
+/// Sets every colour to a named palette, leaving the fonts alone.
+fn use_palette(mut t: Theme, name: str) -> bool {
+    let colors: [u32; 5] = match name {
+        // background, surface, text, muted, accent
+        "phlegethon" => [0x1e1e2eff, 0x45475aff, 0xcdd6f4ff, 0x9399b2ff, 0xe0533cff],
+        "tokyonight" => [0x1a1b26ff, 0x414868ff, 0xc0caf5ff, 0x737aa2ff, 0x7aa2f7ff],
+        "kanagawa" => [0x1f1f28ff, 0x54546dff, 0xdcd7baff, 0x727169ff, 0x7e9cd8ff],
+        _ => return false,
+    }
+    t.background = colors[0]
+    t.surface = colors[1]
+    t.text = colors[2]
+    t.muted = colors[3]
+    t.accent = colors[4]
+    true
+}
+
+/// Black or white, whichever is easier to read on `color`.
+pub fn readable_on(color: u32) -> u32 {
+    let r = (color >> 24) & 0xff
+    let g = (color >> 16) & 0xff
+    let b = (color >> 8) & 0xff
+    if r * 299 + g * 587 + b * 114 > 150_000 { 0x000000ff } else { 0xffffffff }
+}

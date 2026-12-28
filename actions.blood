@@ -50,8 +50,22 @@ fn Wm.swap(mut wm: Wm, a: u32, b: u32) {
     wm.windows.swap(i, j)
 }
 
+/// Records a change of the active workspace, however it came about.
+fn Wm.remember_workspace(mut wm: Wm) {
+    let ws = wm.active_ws()
+    if ws == wm.current { return }
+    wm.previous = wm.current
+    wm.current = ws
+}
+
 fn Wm.view(mut wm: Wm, ws: u32) {
-    if wm.output_of(ws) is .Some(o) {
+    // An assigned workspace always appears on its own monitor.
+    if wm.home(ws) is .Some(h) {
+        if wm.output_index(h) is .Some(i) {
+            wm.outputs[i].ws = ws
+            wm.active = h
+        }
+    } else if wm.output_of(ws) is .Some(o) {
         wm.active = o.id
     } else if wm.output_index(wm.active) is .Some(i) {
         wm.outputs[i].ws = ws
@@ -115,6 +129,7 @@ pub fn Wm.run(mut wm: Wm, bind: u64) {
         .Spawn { cmd } => wm.spawns.push(cmd.clone()),
         .Exit => wm.exiting = true,
         .Reload => wm.reload = true,
+        .Restart => wm.restart = true,
         .SetLayout { layout } => wm.layouts[ws] = layout,
         .NextLayout => wm.layouts[ws] = match wm.layouts[ws] {
             .Bsp => .Tall,
@@ -124,6 +139,7 @@ pub fn Wm.run(mut wm: Wm, bind: u64) {
         },
         .Resize { step } => wm.ratios[ws] = std.num.clamp(wm.ratios[ws] + step, 10, 90),
         .Workspace { n } => wm.view(n),
+        .PreviousWorkspace => if wm.previous != 0 { wm.view(wm.previous) },
         .NextOutput => {
             if wm.output_index(wm.active) is .Some(i) {
                 wm.active = wm.outputs[(i + 1) % wm.outputs.len()].id

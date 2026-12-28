@@ -24,6 +24,7 @@ pub enum Action {
     Close
     Exit
     Reload
+    Restart
     Fullscreen
     Floating
     Focus { dir: Dir }
@@ -34,6 +35,7 @@ pub enum Action {
     NextLayout
     Resize { step: i32 }
     Workspace { n: u32 }
+    PreviousWorkspace
     MoveToWorkspace { n: u32 }
     NextOutput
 }
@@ -46,16 +48,31 @@ pub struct Bind {
 
 pub const WORKSPACES: u32 = 9
 
+/// A `monitor` line: the mode, and optionally the position, to give a connector.
+pub struct Monitor {
+    name: str
+    /// `WIDTHxHEIGHT`.
+    size: str
+    /// Refresh rate in Hz, or empty for any.
+    rate: str
+    position: str
+}
+
 pub struct Config {
     binds: Vec<Bind>
     startup: Vec<str>
     gaps: i32 = 6
     border: i32 = 2
-    border_focused: u32 = 0xe0533cff
-    border_unfocused: u32 = 0x45475aff
+    /// Set only to differ from the theme.
+    border_focused: Option<u32>
+    border_unfocused: Option<u32>
+    theme: Theme
     ratio: i32 = 55
     layout: Layout = .Bsp
     workspace_layouts: Map<u32, Layout>
+    monitors: Vec<Monitor>
+    /// Workspace number to connector name.
+    workspace_outputs: Map<u32, str>
     follow_pointer: bool = true
     bar: bool = true
 }
@@ -66,7 +83,15 @@ pub struct BadLine {
 }
 
 pub fn Config.empty() -> Config {
-    Config { binds: [], startup: [], workspace_layouts: Map.new() }
+    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {} }
+}
+
+pub fn Config.focused_border(c: Config) -> u32 {
+    c.border_focused ?? c.theme.accent
+}
+
+pub fn Config.unfocused_border(c: Config) -> u32 {
+    c.border_unfocused ?? c.theme.surface
 }
 
 fn parse_layout(s: str) -> Option<Layout> {
@@ -163,6 +188,7 @@ fn parse_action(name: str, arg: str) -> Option<Action> {
         "close" => .Some(.Close),
         "exit" => .Some(.Exit),
         "reload" => .Some(.Reload),
+        "restart" => .Some(.Restart),
         "fullscreen" => .Some(.Fullscreen),
         "floating" => .Some(.Floating),
         "focus" => parse_dir(arg).map { move d => Action.Focus { dir: d } },
@@ -174,6 +200,7 @@ fn parse_action(name: str, arg: str) -> Option<Action> {
         "nextLayout" => .Some(.NextLayout),
         "grow" => .Some(.Resize { step: 5 }),
         "shrink" => .Some(.Resize { step: -5 }),
+        "previousWorkspace" => .Some(.PreviousWorkspace),
         "workspace" => parse_workspace(arg).map { move n => Action.Workspace { n } },
         "moveToWorkspace" => parse_workspace(arg).map { move n => Action.MoveToWorkspace { n } },
         "nextOutput" => .Some(.NextOutput),
@@ -224,6 +251,59 @@ fn parse_small(s: str, max: u64) -> Option<i32> {
     if n <= max { .Some(n.to_u32().to_i32()) } else { .None }
 }
 
+/// Whether `s` is non-empty and uses only ASCII letters, digits and `extra`.
+fn is_word(s: str, extra: str) -> bool {
+    if s.is_empty() || s.starts_with("-") { return false }
+    for c in s.chars() {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if plain { continue }
+        let other = false
+        for e in extra.chars() {
+            if c == e { other = true }
+        }
+        if !other { return false }
+    }
+    true
+}
+
+/// `NAME WIDTHxHEIGHT[@HZ] [X,Y]`.
+fn parse_monitor(value: str) -> Option<Monitor> {
+    let parts = value.split(" ")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    if !is_word(parts[0], "-_.") { return .None }
+    let size = parts[1].split("@")
+    let wh = size[0].split("x")
+    if size.len() > 2 || wh.len() != 2 { return .None }
+    for n in wh {
+        if (std.num.parse_u64(n) ?? 0) == 0 { return .None }
+    }
+    let rate = if size.len() == 2 { size[1].clone() } else { "" }
+    if size.len() == 2 {
+        if (std.num.parse_f64(rate) ?? 0.0) <= 0.0 || !is_word(rate, ".") { return .None }
+    }
+    let position = if parts.len() == 3 { parts[2].clone() } else { "" }
+    if parts.len() == 3 {
+        let xy = position.split(",")
+        if xy.len() != 2 || !is_word(xy[0], "") || !is_word(xy[1], "") { return .None }
+    }
+    .Some(Monitor { name: parts[0].clone(), size: size[0].clone(), rate, position })
+}
+
+/// `N NAME` or `FIRST-LAST NAME`.
+fn assign_workspaces(mut c: Config, value: str) -> bool {
+    let parts = value.split(" ")
+    if parts.len() != 2 || !is_word(parts[1], "-_.") { return false }
+    let range = parts[0].split("-")
+    if range.len() > 2 { return false }
+    let .Some(first) = parse_workspace(range[0]) else { return false }
+    let .Some(last) = parse_workspace(range[range.len() - 1]) else { return false }
+    if last < first { return false }
+    for ws in first..=last {
+        c.workspace_outputs.insert(ws, parts[1].clone())
+    }
+    true
+}
+
 fn apply_line(mut c: Config, key: str, value: str) -> bool {
     match key {
         "bind" => {
@@ -241,11 +321,11 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
         }
         "border_focused" => {
             let .Some(v) = parse_color(value) else { return false }
-            c.border_focused = v
+            c.border_focused = .Some(v)
         }
         "border_unfocused" => {
             let .Some(v) = parse_color(value) else { return false }
-            c.border_unfocused = v
+            c.border_unfocused = .Some(v)
         }
         "ratio" => {
             let .Some(n) = parse_small(value, 90) else { return false }
@@ -263,6 +343,11 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
             let .Some(l) = parse_layout(parts[1]) else { return false }
             c.workspace_layouts.insert(n, l)
         }
+        "monitor" => {
+            let .Some(m) = parse_monitor(value) else { return false }
+            c.monitors.push(m)
+        }
+        "workspace_output" => return assign_workspaces(mut c, value),
         "focus_follows_pointer" => {
             if value != "true" && value != "false" { return false }
             c.follow_pointer = value == "true"
