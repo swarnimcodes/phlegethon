@@ -1,0 +1,581 @@
+/// The window manager's model and how river's events change it. No I/O: requests are
+/// appended to a buffer, and side effects are left in `spawns` and `reload`.
+namespace phlegethon
+
+/// A `focus_sent` value that matches no window, to force the next focus request.
+const RESEND: u32 = 0xffffffff
+const BTN_LEFT: u32 = 0x110
+const BTN_RIGHT: u32 = 0x111
+const SUPER: u32 = 64
+const ALL_EDGES: u32 = 15
+
+pub struct Window {
+    id: u32
+    node: u32
+    ws: u32
+    app_id: str = ""
+    title: str = ""
+    floating: bool = false
+    fullscreen: bool = false
+    /// Where the content goes, set by `place`.
+    rect: Rect
+    /// Geometry while floating; zero width until the window reports its size.
+    float: Rect
+    width: i32 = 0
+    height: i32 = 0
+    visible: bool = false
+    is_new: bool = true
+    closing: bool = false
+    // What river was last told, so only changes are sent.
+    sent_w: i32 = -1
+    sent_h: i32 = -1
+    sent_tiled: Option<u32>
+    sent_fullscreen: u32 = 0
+}
+
+@derive(Copy)
+pub struct Output {
+    id: u32
+    layer: u32 = 0
+    ws: u32
+    area: Rect
+    /// The area left over by panels, if layer shell reported one.
+    usable: Option<Rect>
+}
+
+@derive(Copy, Eq)
+pub enum OpPhase {
+    Starting
+    Active
+    Ending
+}
+
+/// An interactive move or resize.
+@derive(Copy)
+pub struct Op {
+    window: u32
+    resize: bool
+    from: Rect
+    phase: OpPhase
+}
+
+@derive(Copy)
+pub struct Seat {
+    id: u32
+    layer: u32 = 0
+    hovered: u32 = 0
+    /// A window the pointer entered since the last manage sequence, and whether it moved.
+    entered: u32 = 0
+    moved: bool = false
+    focus_sent: u32 = 0xffffffff
+    /// A layer surface such as a launcher holds the keyboard.
+    layer_focus: bool = false
+    op: Option<Op>
+}
+
+@derive(Copy)
+pub struct KeyBinding {
+    id: u32
+    seat: u32
+    bind: u64
+    enabled: bool = false
+}
+
+@derive(Copy)
+pub struct PointerBinding {
+    id: u32
+    seat: u32
+    resize: bool
+    enabled: bool = false
+}
+
+pub struct Wm {
+    config: Config
+    windows: Vec<Window>
+    /// Window ids, least recently focused first.
+    history: Vec<u32>
+    outputs: Vec<Output>
+    seats: Vec<Seat>
+    keys: Vec<KeyBinding>
+    pointers: Vec<PointerBinding>
+    layouts: Vec<Layout>
+    ratios: Vec<i32>
+    /// The focused output, or zero before the first one.
+    active: u32 = 0
+    // Object ids of the bound globals. `layer` is zero if river does not offer it.
+    manager: u32
+    xkb: u32
+    layer: u32
+    version: u32
+    next_id: u32
+    free_ids: Vec<u32>
+    spawns: Vec<str>
+    reload: bool = false
+    exiting: bool = false
+    quit: bool = false
+    error: str = ""
+}
+
+pub fn Wm.open(move config: Config, manager: u32, xkb: u32, layer: u32, version: u32, next_id: u32) -> Wm {
+    let wm = Wm {
+        config,
+        windows: [],
+        history: [],
+        outputs: [],
+        seats: [],
+        keys: [],
+        pointers: [],
+        layouts: [],
+        ratios: [],
+        manager,
+        xkb,
+        layer,
+        version,
+        next_id,
+        free_ids: [],
+        spawns: [],
+    }
+    wm.reset_layouts()
+    wm
+}
+
+fn Wm.reset_layouts(mut wm: Wm) {
+    wm.layouts = []
+    wm.ratios = []
+    for ws in 0..=WORKSPACES {
+        wm.layouts.push(wm.config.workspace_layouts.lookup(ws) ?? wm.config.layout)
+        wm.ratios.push(wm.config.ratio)
+    }
+}
+
+fn Wm.new_id(mut wm: Wm) -> u32 {
+    if (try wm.free_ids.pop()).ok() is .Some(id) { return id }
+    let id = wm.next_id
+    wm.next_id += 1
+    id
+}
+
+pub fn Wm.window_index(wm: Wm, id: u32) -> Option<u64> {
+    for i in 0..wm.windows.len() {
+        if wm.windows[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn Wm.output_index(wm: Wm, id: u32) -> Option<u64> {
+    for i in 0..wm.outputs.len() {
+        if wm.outputs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The output showing workspace `ws`.
+fn Wm.output_of(wm: Wm, ws: u32) -> Option<Output> {
+    for o in wm.outputs {
+        if o.ws == ws { return .Some(o) }
+    }
+    .None
+}
+
+pub fn Wm.active_ws(wm: Wm) -> u32 {
+    if wm.output_index(wm.active) is .Some(i) { wm.outputs[i].ws } else { 1 }
+}
+
+/// The most recently focused window on workspace `ws`, or zero.
+pub fn Wm.focused_on(wm: Wm, ws: u32) -> u32 {
+    let n = wm.history.len()
+    for k in 0..n {
+        let id = wm.history[n - 1 - k]
+        if wm.window_index(id) is .Some(i) {
+            if wm.windows[i].ws == ws { return id }
+        }
+    }
+    0
+}
+
+pub fn Wm.focused(wm: Wm) -> u32 {
+    wm.focused_on(wm.active_ws())
+}
+
+pub fn Wm.focus(mut wm: Wm, id: u32) {
+    let .Some(i) = wm.window_index(id) else { return }
+    let ws = wm.windows[i].ws
+    wm.history.retain { x => x != id }
+    wm.history.push(id)
+    if wm.output_of(ws) is .Some(o) { wm.active = o.id }
+}
+
+/// Indices of the tiled windows on `ws`, in tiling order.
+fn Wm.tiled(wm: Wm, ws: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..wm.windows.len() {
+        if wm.windows[i].ws == ws && !wm.windows[i].floating { out.push(i) }
+    }
+    out
+}
+
+fn centred(area: Rect, w: i32, h: i32) -> Rect {
+    Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
+}
+
+/// Computes every window's rectangle and visibility.
+pub fn Wm.place(mut wm: Wm) {
+    for w in mut wm.windows {
+        w.visible = false
+    }
+    let border = wm.config.border
+    for o in wm.outputs.clone() {
+        let area = o.usable ?? o.area
+        let ws = o.ws.to_u64()
+        let layout = wm.layouts[ws]
+        let tiled = wm.tiled(o.ws)
+        // The scrolling and monocle layouts follow the last focused tiled window.
+        let current: u64 = 0
+        let newest: u64 = 0
+        for k in 0..tiled.len() {
+            let id = wm.windows[tiled[k]].id
+            for h in 0..wm.history.len() {
+                if wm.history[h] == id && h >= newest {
+                    newest = h
+                    current = k
+                }
+            }
+        }
+        let rects = arrange(layout, area, tiled.len(), current, wm.ratios[ws], wm.config.gaps)
+        for k in 0..tiled.len() {
+            let i = tiled[k]
+            wm.windows[i].rect = rects[k].inset(border)
+            wm.windows[i].visible = match layout {
+                .Monocle => k == current,
+                .Scrolling => rects[k].overlaps(o.area),
+                _ => true,
+            }
+        }
+        for w in mut wm.windows {
+            if w.ws != o.ws { continue }
+            if w.floating {
+                w.visible = true
+                w.rect = if w.float.w > 0 { w.float } else { centred(area, w.width, w.height) }
+            }
+            if w.fullscreen { w.visible = true }
+        }
+    }
+}
+
+fn Wm.close_window(mut wm: Wm, i: u64, mut out: std.bytes.Bytes) {
+    let id = wm.windows[i].id
+    send0(mut out, wm.windows[i].node, 0)
+    send0(mut out, id, 0)
+    wm.history.retain { x => x != id }
+    for s in mut wm.seats {
+        if s.hovered == id { s.hovered = 0 }
+        if s.focus_sent == id { s.focus_sent = RESEND }
+        if s.op is .Some(op) {
+            if op.window == id { s.op = .Some(Op { phase: .Ending, ..op }) }
+        }
+    }
+    wm.windows.retain { w => w.id != id }
+}
+
+/// Starts an interactive move or resize of window `id`, which floats it.
+fn Wm.start_op(mut wm: Wm, seat: u64, id: u32, resize: bool) {
+    if wm.seats[seat].op.is_some() { return }
+    let .Some(i) = wm.window_index(id) else { return }
+    if wm.windows[i].fullscreen { return }
+    let from = wm.windows[i].rect
+    wm.windows[i].floating = true
+    wm.windows[i].float = from
+    wm.seats[seat].op = .Some(Op { window: id, resize, from, phase: .Starting })
+    wm.focus(id)
+}
+
+/// Applies an interactive operation's total pointer movement.
+fn Wm.drag(mut wm: Wm, op: Op, dx: i32, dy: i32) {
+    let .Some(i) = wm.window_index(op.window) else { return }
+    let r = op.from
+    if op.resize {
+        wm.windows[i].float = Rect { w: std.num.max(r.w + dx, 50), h: std.num.max(r.h + dy, 50), ..r }
+        return
+    }
+    let to = Rect { x: r.x + dx, y: r.y + dy, ..r }
+    wm.windows[i].float = to
+    // A window dragged onto another monitor joins its workspace.
+    let cx = to.x + to.w / 2
+    let cy = to.y + to.h / 2
+    let centre = Rect { x: cx, y: cy, w: 1, h: 1 }
+    for o in wm.outputs.clone() {
+        if centre.overlaps(o.area) {
+            wm.windows[i].ws = o.ws
+            wm.active = o.id
+        }
+    }
+}
+
+fn Wm.bind_seat(mut wm: Wm, seat: u32, mut out: std.bytes.Bytes) {
+    for i in 0..wm.config.binds.len() {
+        let id = wm.new_id()
+        let at = begin_msg(mut out, wm.xkb, 1)
+        put_u32(mut out, seat)
+        put_u32(mut out, id)
+        put_u32(mut out, wm.config.binds[i].keysym)
+        put_u32(mut out, wm.config.binds[i].mods)
+        end_msg(mut out, at)
+        wm.keys.push(KeyBinding { id, seat, bind: i })
+    }
+}
+
+fn Wm.bind_pointer(mut wm: Wm, seat: u32, mut out: std.bytes.Bytes) {
+    for resize in [false, true] {
+        let id = wm.new_id()
+        let at = begin_msg(mut out, seat, 6)
+        put_u32(mut out, id)
+        put_u32(mut out, if resize { BTN_RIGHT } else { BTN_LEFT })
+        put_u32(mut out, SUPER)
+        end_msg(mut out, at)
+        wm.pointers.push(PointerBinding { id, seat, resize })
+    }
+}
+
+/// Swaps in a new config and rebinds the keys. They are enabled in the next manage sequence.
+pub fn Wm.set_config(mut wm: Wm, move config: Config, mut out: std.bytes.Bytes) {
+    for k in wm.keys {
+        send0(mut out, k.id, 0)
+    }
+    wm.keys = []
+    wm.config = config
+    wm.reset_layouts()
+    for s in wm.seats.clone() {
+        wm.bind_seat(s.id, mut out)
+    }
+    send0(mut out, wm.manager, 3)
+}
+
+/// Gives a new output the lowest workspace that no other output shows.
+fn Wm.add_output(mut wm: Wm, id: u32, mut out: std.bytes.Bytes) {
+    let ws: u32 = 1
+    while ws < WORKSPACES && wm.output_of(ws).is_some() {
+        ws += 1
+    }
+    let layer: u32 = 0
+    if wm.layer != 0 {
+        layer = wm.new_id()
+        let at = begin_msg(mut out, wm.layer, 1)
+        put_u32(mut out, layer)
+        put_u32(mut out, id)
+        end_msg(mut out, at)
+    }
+    let none = Rect { x: 0, y: 0, w: 0, h: 0 }
+    wm.outputs.push(Output { id, layer, ws, area: none, usable: .None })
+    if wm.active == 0 { wm.active = id }
+}
+
+fn Wm.add_seat(mut wm: Wm, id: u32, mut out: std.bytes.Bytes) {
+    let layer: u32 = 0
+    if wm.layer != 0 {
+        layer = wm.new_id()
+        let at = begin_msg(mut out, wm.layer, 2)
+        put_u32(mut out, layer)
+        put_u32(mut out, id)
+        end_msg(mut out, at)
+    }
+    wm.seats.push(Seat { id, layer, op: .None })
+    wm.bind_seat(id, mut out)
+    wm.bind_pointer(id, mut out)
+}
+
+fn Wm.add_window(mut wm: Wm, id: u32, mut out: std.bytes.Bytes) {
+    let node = wm.new_id()
+    send1(mut out, id, 2, node)
+    let none = Rect { x: 0, y: 0, w: 0, h: 0 }
+    wm.windows.push(Window { id, node, ws: wm.active_ws(), rect: none, float: none, sent_tiled: .None })
+    wm.history.push(id)
+}
+
+/// Focuses what the pointer moved onto. Windows rearranging under a still pointer also
+/// report an enter, which must not steal focus; river only sends a position if it moved.
+fn Wm.follow_pointer(mut wm: Wm) {
+    for i in 0..wm.seats.len() {
+        let id = wm.seats[i].entered
+        let moved = wm.seats[i].moved || wm.version < 2
+        wm.seats[i].entered = 0
+        wm.seats[i].moved = false
+        if !moved || !wm.config.follow_pointer { continue }
+        if wm.window_index(id) is .Some(w) {
+            // Focusing on hover would scroll the strip from under the pointer.
+            if wm.layouts[wm.windows[w].ws.to_u64()] != .Scrolling { wm.focus(id) }
+        }
+    }
+}
+
+fn Wm.manager_event(mut wm: Wm, m: Msg, mut out: std.bytes.Bytes) {
+    match m.opcode {
+        0 => {
+            wm.error = "another window manager is already running"
+            wm.quit = true
+        }
+        1 => wm.quit = true,
+        2 => {
+            wm.follow_pointer()
+            wm.manage(mut out)
+        }
+        3 => wm.render_sequence(mut out),
+        6 => wm.add_window(m.uint(0), mut out),
+        7 => wm.add_output(m.uint(0), mut out),
+        8 => wm.add_seat(m.uint(0), mut out),
+        _ => {}
+    }
+}
+
+fn Wm.window_event(mut wm: Wm, i: u64, m: Msg, mut out: std.bytes.Bytes) {
+    match m.opcode {
+        0 => wm.close_window(i, mut out),
+        1 => {
+            // A window with one fixed size cannot tile.
+            let min_w = m.int(0)
+            let min_h = m.int(1)
+            if wm.windows[i].is_new && min_w > 0 && min_h > 0 && min_w == m.int(2) && min_h == m.int(3) {
+                wm.windows[i].floating = true
+            }
+        }
+        2 => {
+            wm.windows[i].width = m.int(0)
+            wm.windows[i].height = m.int(1)
+            if wm.windows[i].floating && wm.windows[i].float.w == 0 {
+                if wm.output_of(wm.windows[i].ws) is .Some(o) {
+                    wm.windows[i].float = centred(o.usable ?? o.area, m.int(0), m.int(1))
+                }
+            }
+        }
+        3 => wm.windows[i].app_id = m.text(0),
+        4 => wm.windows[i].title = m.text(0),
+        // Dialogs have parents and float.
+        5 => if m.uint(0) != 0 { wm.windows[i].floating = true },
+        7 | 8 => {
+            let seat = m.uint(0)
+            let id = wm.windows[i].id
+            for s in 0..wm.seats.len() {
+                if wm.seats[s].id == seat { wm.start_op(s, id, m.opcode == 8) }
+            }
+        }
+        12 => wm.windows[i].fullscreen = true,
+        13 => wm.windows[i].fullscreen = false,
+        _ => {}
+    }
+}
+
+fn Wm.output_event(mut wm: Wm, i: u64, m: Msg, mut out: std.bytes.Bytes) {
+    match m.opcode {
+        0 => {
+            let o = wm.outputs[i]
+            if o.layer != 0 { send0(mut out, o.layer, 0) }
+            send0(mut out, o.id, 0)
+            wm.outputs.retain { x => x.id != o.id }
+            if wm.active == o.id {
+                wm.active = if wm.outputs.is_empty() { 0 } else { wm.outputs[0].id }
+            }
+        }
+        2 => {
+            wm.outputs[i].area.x = m.int(0)
+            wm.outputs[i].area.y = m.int(1)
+        }
+        3 => {
+            wm.outputs[i].area.w = m.int(0)
+            wm.outputs[i].area.h = m.int(1)
+        }
+        _ => {}
+    }
+}
+
+fn Wm.seat_event(mut wm: Wm, i: u64, m: Msg, mut out: std.bytes.Bytes) {
+    match m.opcode {
+        0 => {
+            let s = wm.seats[i]
+            for k in wm.keys {
+                if k.seat == s.id { send0(mut out, k.id, 0) }
+            }
+            for p in wm.pointers {
+                if p.seat == s.id { send0(mut out, p.id, 0) }
+            }
+            wm.keys.retain { k => k.seat != s.id }
+            wm.pointers.retain { p => p.seat != s.id }
+            if s.layer != 0 { send0(mut out, s.layer, 0) }
+            send0(mut out, s.id, 0)
+            wm.seats.retain { x => x.id != s.id }
+        }
+        2 => {
+            wm.seats[i].hovered = m.uint(0)
+            wm.seats[i].entered = m.uint(0)
+        }
+        3 => wm.seats[i].hovered = 0,
+        4 => {
+            wm.seats[i].focus_sent = RESEND
+            wm.seats[i].layer_focus = false
+            wm.focus(m.uint(0))
+        }
+        6 => if wm.seats[i].op is .Some(op) { wm.drag(op, m.int(0), m.int(1)) },
+        8 => wm.seats[i].moved = true,
+        7 => if wm.seats[i].op is .Some(op) { wm.seats[i].op = .Some(Op { phase: .Ending, ..op }) },
+        _ => {}
+    }
+}
+
+/// Applies one event from river. Manage and render events also write the whole response.
+pub fn Wm.handle(mut wm: Wm, m: Msg, mut out: std.bytes.Bytes) {
+    let object = m.object
+    if object == 1 {
+        // wl_display: a protocol error is fatal; delete_id frees an id for reuse.
+        if m.opcode == 0 {
+            wm.error = "protocol error on object ${m.uint(0)}: ${m.text(2)}"
+            wm.quit = true
+        } else {
+            wm.free_ids.push(m.uint(0))
+        }
+        return
+    }
+    if object == wm.manager {
+        wm.manager_event(m, mut out)
+        return
+    }
+    if wm.window_index(object) is .Some(i) {
+        wm.window_event(i, m, mut out)
+        return
+    }
+    if wm.output_index(object) is .Some(i) {
+        wm.output_event(i, m, mut out)
+        return
+    }
+    for i in 0..wm.seats.len() {
+        if wm.seats[i].id == object {
+            wm.seat_event(i, m, mut out)
+            return
+        }
+        if wm.seats[i].layer == object {
+            // 0 exclusive, 1 non-exclusive, 2 none.
+            wm.seats[i].layer_focus = m.opcode != 2
+            if m.opcode == 2 { wm.seats[i].focus_sent = RESEND }
+            return
+        }
+    }
+    for i in 0..wm.outputs.len() {
+        if wm.outputs[i].layer == object && m.opcode == 0 {
+            wm.outputs[i].usable = .Some(Rect { x: m.int(0), y: m.int(1), w: m.int(2), h: m.int(3) })
+            return
+        }
+    }
+    // Only `pressed` matters for bindings.
+    if m.opcode != 0 { return }
+    for k in wm.keys.clone() {
+        if k.id == object {
+            wm.run(k.bind)
+            return
+        }
+    }
+    for p in wm.pointers.clone() {
+        if p.id != object { continue }
+        for s in 0..wm.seats.len() {
+            if wm.seats[s].id == p.seat {
+                wm.start_op(s, wm.seats[s].hovered, p.resize)
+            }
+        }
+    }
+}

@@ -1,0 +1,173 @@
+/// Connects to river and shuttles bytes between the socket and the model.
+namespace phlegethon
+
+pub struct Startup {
+    why: str
+}
+
+/// What `wl_registry` advertised for the globals we use. A zero name means absent.
+@derive(Copy)
+struct Global {
+    name: u32 = 0
+    version: u32 = 0
+}
+
+fn config_path() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return .Some("$dir/phlegethon/config") }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return .Some("$home/.config/phlegethon/config") }
+    .None
+}
+
+/// The user's config, or the built-in one if it is missing or broken.
+fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if config_path() is .Some(path) {
+        if std.sys.Fs.exists(path) ?? false {
+            try {
+                return parse_config(std.sys.Fs.read_text(path)?)?
+            } catch {
+                BadLine { line, text } => std.sys.Stdio.eprintln("phlegethon: $path:$line: bad line: $text"),
+                _ => std.sys.Stdio.eprintln("phlegethon: cannot read $path"),
+            }
+        }
+    }
+    parse_config(default_config()) ?? Config.empty()
+}
+
+/// Runs `cmd` in the background through the shell, which exits at once and leaves no zombie.
+fn spawn(cmd: str) needs { std.sys.Process, std.sys.Stdio } {
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, "{ $cmd\n} &")
+    shell.stdout = .Inherit
+    shell.stderr = .Inherit
+    try {
+        let _ = std.sys.Process.run_status(shell)?
+    } catch {
+        _ => std.sys.Stdio.eprintln("phlegethon: cannot run $cmd"),
+    }
+}
+
+fn flush(fd: std.os.Fd, mut out: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError } {
+    if out.len() > 0 {
+        std.sys.Net.send(fd, out.view_of())?
+        out.clear()
+    }
+}
+
+fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError, Startup } {
+    if std.sys.Net.recv_upto(fd, mut rx, 65536)? == 0 {
+        fail Startup { why: "river closed the connection" }
+    }
+}
+
+fn bind_global(mut out: std.bytes.Bytes, g: Global, interface: str, version: u32, id: u32) {
+    let at = begin_msg(mut out, 2, 0)
+    put_u32(mut out, g.name)
+    put_str(mut out, interface)
+    put_u32(mut out, version)
+    put_u32(mut out, id)
+    end_msg(mut out, at)
+}
+
+fn socket_path() -> str needs { std.sys.Env } fails { Startup } {
+    let display = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "wayland-0"
+    if display.starts_with("/") { return display }
+    let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else {
+        fail Startup { why: "XDG_RUNTIME_DIR is not set" }
+    }
+    "$dir/$display"
+}
+
+/// Binds the globals, then handles events until river says to stop.
+fn session(fd: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+    let out = std.bytes.Bytes.new()
+    let rx = std.bytes.Bytes.new()
+    // wl_display.get_registry is id 2; wl_display.sync, id 3, marks the end of the globals.
+    send1(mut out, 1, 1, 2)
+    send1(mut out, 1, 0, 3)
+    flush(fd, mut out)?
+
+    let manager = Global {}
+    let xkb = Global {}
+    let layer = Global {}
+    let synced = false
+    while !synced {
+        receive(fd, mut rx)?
+        while !synced && next_msg(mut rx) is .Some(m) {
+            if m.object == 3 { synced = true }
+            if m.object != 2 || m.opcode != 0 { continue }
+            let interface = m.text(1)
+            // The version follows the padded interface string.
+            let word = 2 + (m.uint(1).to_u64() + 3) / 4
+            let found = Global { name: m.uint(0), version: m.uint(word) }
+            match interface {
+                "river_window_manager_v1" => manager = found,
+                "river_xkb_bindings_v1" => xkb = found,
+                "river_layer_shell_v1" => layer = found,
+                _ => {}
+            }
+        }
+    }
+    if manager.name == 0 || xkb.name == 0 {
+        fail Startup { why: "river's window management protocols are missing; run phlegethon inside river 0.4 or newer" }
+    }
+
+    // Client ids have no gaps. The manager is bound last: its events need the other two.
+    let version = std.num.min(manager.version, 4)
+    let xkb_id: u32 = 4
+    bind_global(mut out, xkb, "river_xkb_bindings_v1", 1, xkb_id)
+    let next: u32 = 5
+    let layer_id: u32 = 0
+    if layer.name != 0 {
+        layer_id = next
+        next += 1
+        bind_global(mut out, layer, "river_layer_shell_v1", 1, layer_id)
+    }
+    let manager_id = next
+    bind_global(mut out, manager, "river_window_manager_v1", version, manager_id)
+    let wm = Wm.open(load_config(), manager_id, xkb_id, layer_id, version, manager_id + 1)
+    for cmd in wm.config.startup {
+        spawn(cmd)
+    }
+
+    loop {
+        flush(fd, mut out)?
+        for cmd in wm.spawns {
+            spawn(cmd)
+        }
+        wm.spawns = []
+        if wm.reload {
+            wm.reload = false
+            wm.set_config(load_config(), mut out)
+            flush(fd, mut out)?
+        }
+        if wm.quit { break }
+        receive(fd, mut rx)?
+        while !wm.quit && next_msg(mut rx) is .Some(m) {
+            wm.handle(m, mut out)
+        }
+    }
+    if !wm.error.is_empty() { fail Startup { why: wm.error.clone() } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix } {
+    try {
+        if std.os.args().contains("--print-config") {
+            std.sys.Stdio.write_out(default_config())?
+            return 0
+        }
+        let fd = std.sys.Unix.connect(socket_path()?)?
+        defer std.sys.Net.close_quiet(move fd)
+        session(fd)?
+        0
+    } catch {
+        Startup { why } => {
+            std.sys.Stdio.eprintln("phlegethon: $why")
+            1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("phlegethon: cannot talk to the Wayland socket")
+            1
+        }
+    }
+}

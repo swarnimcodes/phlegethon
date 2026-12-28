@@ -1,0 +1,116 @@
+/// Tiling: pure functions from a screen area and a window count to rectangles.
+namespace phlegethon
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+}
+
+/// `r` shrunk by `by` on every side, never smaller than 1x1.
+pub fn Rect.inset(r: Rect, by: i32) -> Rect {
+    Rect { x: r.x + by, y: r.y + by, w: std.num.max(r.w - 2 * by, 1), h: std.num.max(r.h - 2 * by, 1) }
+}
+
+pub fn Rect.overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// Cuts `r` at `percent`, side by side if `across`, leaving `gap` between the halves.
+fn split(r: Rect, percent: i32, across: bool, gap: i32) -> (Rect, Rect) {
+    if across {
+        let first = (r.w - gap) * percent / 100
+        (Rect { w: first, ..r }, Rect { x: r.x + first + gap, w: r.w - first - gap, ..r })
+    } else {
+        let first = (r.h - gap) * percent / 100
+        (Rect { h: first, ..r }, Rect { y: r.y + first + gap, h: r.h - first - gap, ..r })
+    }
+}
+
+/// Each window halves what is left, cutting across the longer side.
+fn bsp(area: Rect, n: u64, percent: i32, gap: i32, mut out: Vec<Rect>) {
+    let rest = area
+    for i in 0..n {
+        if i + 1 == n {
+            out.push(rest)
+        } else {
+            let (first, second) = split(rest, if i == 0 { percent } else { 50 }, rest.w >= rest.h, gap)
+            out.push(first)
+            rest = second
+        }
+    }
+}
+
+/// One master column on the left, the others stacked on the right.
+fn tall(area: Rect, n: u64, percent: i32, gap: i32, mut out: Vec<Rect>) {
+    if n == 1 {
+        out.push(area)
+        return
+    }
+    let (master, stack) = split(area, percent, true, gap)
+    out.push(master)
+    let rows = (n - 1).to_u32().to_i32()
+    let y = stack.y
+    for i in 0..rows {
+        let left = rows - i
+        let h = (stack.y + stack.h - y - gap * (left - 1)) / left
+        out.push(Rect { y, h, ..stack })
+        y += h + gap
+    }
+}
+
+/// Equal columns on a horizontal strip, scrolled so `focus` is centred.
+fn scrolling(area: Rect, n: u64, focus: u64, percent: i32, gap: i32, mut out: Vec<Rect>) {
+    let w = area.w * percent / 100
+    let step = w + gap
+    let shift = area.x + (area.w - w) / 2 - focus.to_u32().to_i32() * step
+    for i in 0..n {
+        out.push(Rect { x: shift + i.to_u32().to_i32() * step, w, ..area })
+    }
+}
+
+/// One rectangle per tiled window, borders included, in window order.
+pub fn arrange(layout: Layout, area: Rect, n: u64, focus: u64, percent: i32, gap: i32) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    if n == 0 { return out }
+    let inner = area.inset(gap)
+    match layout {
+        .Bsp => bsp(inner, n, percent, gap, mut out),
+        .Tall => tall(inner, n, percent, gap, mut out),
+        .Monocle => {
+            for _ in 0..n {
+                out.push(inner)
+            }
+        }
+        .Scrolling => scrolling(inner, n, focus, percent, gap, mut out),
+    }
+    out
+}
+
+/// The index of the rectangle nearest to `from` in direction `dir`.
+pub fn neighbor(rects: [Rect], from: u64, dir: Dir) -> Option<u64> {
+    let a = rects[from]
+    let best: Option<u64> = .None
+    let best_cost: i32 = 0
+    for i in 0..rects.len() {
+        if i == from { continue }
+        let b = rects[i]
+        let dx = (b.x + b.w / 2) - (a.x + a.w / 2)
+        let dy = (b.y + b.h / 2) - (a.y + a.h / 2)
+        let (along, aside) = match dir {
+            .Left => (-dx, dy),
+            .Right => (dx, dy),
+            .Up => (-dy, dx),
+            .Down => (dy, dx),
+        }
+        if along <= 0 { continue }
+        let cost = along + 2 * (if aside < 0 { -aside } else { aside })
+        if best.is_none() || cost < best_cost {
+            best = .Some(i)
+            best_cost = cost
+        }
+    }
+    best
+}

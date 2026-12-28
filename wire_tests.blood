@@ -1,0 +1,27 @@
+namespace phlegethon
+
+test "a request round trips through the decoder" {
+    let out = std.bytes.Bytes.new()
+    let at = begin_msg(mut out, 7, 3)
+    put_str(mut out, "abcd")
+    put_i32(mut out, -5)
+    end_msg(mut out, at)
+    assert out.len() == 24
+    let got = next_msg(mut out)
+    assert got.is_some()
+    if got is .Some(m) {
+        assert m.object == 7
+        assert m.opcode == 3
+        assert m.text(0) == "abcd"
+        assert m.int(3) == -5
+    }
+    assert out.len() == 0
+}
+
+test "a partial message stays buffered" {
+    let out = std.bytes.Bytes.new()
+    send1(mut out, 2, 1, 9)
+    out.truncate(10)
+    assert next_msg(mut out).is_none()
+    assert out.len() == 10
+}

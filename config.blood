@@ -1,0 +1,289 @@
+/// The config file: one directive per line, `#` starts a comment line.
+namespace phlegethon
+
+@derive(Copy, Eq, Show)
+pub enum Layout {
+    Bsp
+    Tall
+    Monocle
+    Scrolling
+}
+
+@derive(Copy, Eq, Show)
+pub enum Dir {
+    Left
+    Right
+    Up
+    Down
+}
+
+/// Everything a key can be bound to.
+@derive(Eq, Show)
+pub enum Action {
+    Spawn { cmd: str }
+    Close
+    Exit
+    Reload
+    Fullscreen
+    Floating
+    Focus { dir: Dir }
+    Move { dir: Dir }
+    Cycle { back: bool }
+    Promote
+    SetLayout { layout: Layout }
+    NextLayout
+    Resize { step: i32 }
+    Workspace { n: u32 }
+    MoveToWorkspace { n: u32 }
+    NextOutput
+}
+
+pub struct Bind {
+    mods: u32
+    keysym: u32
+    action: Action
+}
+
+pub const WORKSPACES: u32 = 9
+
+pub struct Config {
+    binds: Vec<Bind>
+    startup: Vec<str>
+    gaps: i32 = 6
+    border: i32 = 2
+    border_focused: u32 = 0xe0533cff
+    border_unfocused: u32 = 0x45475aff
+    ratio: i32 = 55
+    layout: Layout = .Bsp
+    workspace_layouts: Map<u32, Layout>
+    follow_pointer: bool = true
+}
+
+pub struct BadLine {
+    line: u64
+    text: str
+}
+
+pub fn Config.empty() -> Config {
+    Config { binds: [], startup: [], workspace_layouts: Map.new() }
+}
+
+fn parse_layout(s: str) -> Option<Layout> {
+    match s {
+        "bsp" => .Some(.Bsp),
+        "tall" => .Some(.Tall),
+        "monocle" => .Some(.Monocle),
+        "scrolling" => .Some(.Scrolling),
+        _ => .None,
+    }
+}
+
+fn parse_dir(s: str) -> Option<Dir> {
+    match s {
+        "left" => .Some(.Left),
+        "right" => .Some(.Right),
+        "up" => .Some(.Up),
+        "down" => .Some(.Down),
+        _ => .None,
+    }
+}
+
+fn parse_workspace(s: str) -> Option<u32> {
+    let n = std.num.parse_u64(s) ?? 0
+    if n >= 1 && n <= WORKSPACES.to_u64() { .Some(n.to_u32()) } else { .None }
+}
+
+/// River's modifier bits.
+fn parse_mods(s: str) -> Option<u32> {
+    let mods: u32 = 0
+    for part in s.split("+") {
+        match part.trim() {
+            "none" => {}
+            "shift" => mods |= 1,
+            "ctrl" => mods |= 4,
+            "alt" => mods |= 8,
+            "super" => mods |= 64,
+            _ => return .None,
+        }
+    }
+    .Some(mods)
+}
+
+/// XKB keysyms for the keys a window manager is likely to bind.
+pub fn parse_keysym(s: str) -> Option<u32> {
+    if s.len() == 1 {
+        let c = s.byte(0).to_u32()
+        // Latin-1 keysyms equal their code points; bindings use the unshifted letter.
+        if c >= 'A' && c <= 'Z' { return .Some(c + 32) }
+        if c > ' ' && c < 127 { return .Some(c) }
+        return .None
+    }
+    match s {
+        "space" => .Some(0x20),
+        "comma" => .Some(0x2c),
+        "period" => .Some(0x2e),
+        "Return" => .Some(0xff0d),
+        "Tab" => .Some(0xff09),
+        "Escape" => .Some(0xff1b),
+        "BackSpace" => .Some(0xff08),
+        "Delete" => .Some(0xffff),
+        "Home" => .Some(0xff50),
+        "Left" => .Some(0xff51),
+        "Up" => .Some(0xff52),
+        "Right" => .Some(0xff53),
+        "Down" => .Some(0xff54),
+        "End" => .Some(0xff57),
+        "Print" => .Some(0xff61),
+        "F1" => .Some(0xffbe),
+        "F2" => .Some(0xffbf),
+        "F3" => .Some(0xffc0),
+        "F4" => .Some(0xffc1),
+        "F5" => .Some(0xffc2),
+        "F6" => .Some(0xffc3),
+        "F7" => .Some(0xffc4),
+        "F8" => .Some(0xffc5),
+        "F9" => .Some(0xffc6),
+        "F10" => .Some(0xffc7),
+        "F11" => .Some(0xffc8),
+        "F12" => .Some(0xffc9),
+        "XF86AudioLowerVolume" => .Some(0x1008ff11),
+        "XF86AudioMute" => .Some(0x1008ff12),
+        "XF86AudioRaiseVolume" => .Some(0x1008ff13),
+        "XF86MonBrightnessUp" => .Some(0x1008ff02),
+        "XF86MonBrightnessDown" => .Some(0x1008ff03),
+        _ => .None,
+    }
+}
+
+/// `name` and its optional argument; `arg` is the untouched rest of the line.
+fn parse_action(name: str, arg: str) -> Option<Action> {
+    match name {
+        "spawn" => if arg.is_empty() { .None } else { .Some(.Spawn { cmd: arg.clone() }) },
+        "close" => .Some(.Close),
+        "exit" => .Some(.Exit),
+        "reload" => .Some(.Reload),
+        "fullscreen" => .Some(.Fullscreen),
+        "floating" => .Some(.Floating),
+        "focus" => parse_dir(arg).map { move d => Action.Focus { dir: d } },
+        "move" => parse_dir(arg).map { move d => Action.Move { dir: d } },
+        "focusNext" => .Some(.Cycle { back: false }),
+        "focusPrev" => .Some(.Cycle { back: true }),
+        "promote" => .Some(.Promote),
+        "layout" => parse_layout(arg).map { move l => Action.SetLayout { layout: l } },
+        "nextLayout" => .Some(.NextLayout),
+        "grow" => .Some(.Resize { step: 5 }),
+        "shrink" => .Some(.Resize { step: -5 }),
+        "workspace" => parse_workspace(arg).map { move n => Action.Workspace { n } },
+        "moveToWorkspace" => parse_workspace(arg).map { move n => Action.MoveToWorkspace { n } },
+        "nextOutput" => .Some(.NextOutput),
+        _ => .None,
+    }
+}
+
+/// `mods, key, action[, argument]`. Commas inside a spawn command are kept.
+fn parse_bind(s: str) -> Option<Bind> {
+    let parts = s.split(",")
+    if parts.len() < 3 { return .None }
+    let rest: Vec<str> = []
+    for i in 3..parts.len() {
+        rest.push(parts[i].clone())
+    }
+    let joined = std.text.join(rest, ",")
+    let arg = joined.trim()
+    let .Some(mods) = parse_mods(parts[0].trim()) else { return .None }
+    let .Some(keysym) = parse_keysym(parts[1].trim()) else { return .None }
+    let .Some(action) = parse_action(parts[2].trim(), arg) else { return .None }
+    .Some(Bind { mods, keysym, action })
+}
+
+/// Six or eight hex digits, `RRGGBB[AA]`, with an optional `#` or `0x`.
+fn parse_color(s: str) -> Option<u32> {
+    let from: u64 = if s.starts_with("0x") { 2 } else if s.starts_with("#") { 1 } else { 0 }
+    let digits = s.len() - from
+    if digits != 6 && digits != 8 { return .None }
+    let v: u32 = 0
+    for i in from..s.len() {
+        let c = s.byte(i)
+        let d: u8 = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            return .None
+        }
+        v = (v << 4) | d.to_u32()
+    }
+    .Some(if digits == 6 { (v << 8) | 0xff } else { v })
+}
+
+fn parse_small(s: str, max: u64) -> Option<i32> {
+    let n = std.num.parse_u64(s) ?? (max + 1)
+    if n <= max { .Some(n.to_u32().to_i32()) } else { .None }
+}
+
+fn apply_line(mut c: Config, key: str, value: str) -> bool {
+    match key {
+        "bind" => {
+            let .Some(b) = parse_bind(value) else { return false }
+            c.binds.push(b)
+        }
+        "startup" => c.startup.push(value.clone()),
+        "gaps" => {
+            let .Some(n) = parse_small(value, 200) else { return false }
+            c.gaps = n
+        }
+        "border_width" => {
+            let .Some(n) = parse_small(value, 50) else { return false }
+            c.border = n
+        }
+        "border_focused" => {
+            let .Some(v) = parse_color(value) else { return false }
+            c.border_focused = v
+        }
+        "border_unfocused" => {
+            let .Some(v) = parse_color(value) else { return false }
+            c.border_unfocused = v
+        }
+        "ratio" => {
+            let .Some(n) = parse_small(value, 90) else { return false }
+            if n < 10 { return false }
+            c.ratio = n
+        }
+        "layout" => {
+            let .Some(l) = parse_layout(value) else { return false }
+            c.layout = l
+        }
+        "workspace_layout" => {
+            let parts = value.split(" ")
+            if parts.len() != 2 { return false }
+            let .Some(n) = parse_workspace(parts[0]) else { return false }
+            let .Some(l) = parse_layout(parts[1]) else { return false }
+            c.workspace_layouts.insert(n, l)
+        }
+        "focus_follows_pointer" => {
+            if value != "true" && value != "false" { return false }
+            c.follow_pointer = value == "true"
+        }
+        _ => return false,
+    }
+    true
+}
+
+pub fn parse_config(src: str) -> Config fails { BadLine } {
+    let c = Config.empty()
+    let lines = src.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let at = line.find(" ") ?? line.len()
+        let key: str = line[0..at]
+        let tail: str = line[at..]
+        let value = tail.trim()
+        if !apply_line(mut c, key, value) {
+            fail BadLine { line: i + 1, text: line.clone() }
+        }
+    }
+    c
+}

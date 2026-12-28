@@ -1,0 +1,66 @@
+namespace phlegethon
+
+/// Used when there is no config file. `phlegethon --print-config` writes it out.
+pub fn default_config() -> str {
+    r#"# phlegethon config: one directive per line.
+gaps 6
+border_width 2
+border_focused #e0533c
+border_unfocused #45475a
+ratio 55
+layout bsp
+# workspace_layout 8 monocle
+# workspace_layout 9 scrolling
+focus_follows_pointer true
+# startup waybar
+
+# bind <modifiers>, <key>, <action>[, <argument>]
+bind super, Return, spawn, foot
+bind super, d, spawn, fuzzel
+bind super, q, close
+bind super+shift, e, exit
+bind super+shift, r, reload
+
+bind super, h, focus, left
+bind super, j, focus, down
+bind super, k, focus, up
+bind super, l, focus, right
+bind super+shift, h, move, left
+bind super+shift, j, move, down
+bind super+shift, k, move, up
+bind super+shift, l, move, right
+bind super, Tab, focusNext
+bind super+shift, Tab, focusPrev
+bind super+shift, Return, promote
+
+bind super, f, fullscreen
+bind super, v, floating
+bind super, space, nextLayout
+bind super, t, layout, tall
+bind super, b, layout, bsp
+bind super, m, layout, monocle
+bind super, s, layout, scrolling
+bind super, comma, shrink
+bind super, period, grow
+bind super, o, nextOutput
+
+bind super, 1, workspace, 1
+bind super, 2, workspace, 2
+bind super, 3, workspace, 3
+bind super, 4, workspace, 4
+bind super, 5, workspace, 5
+bind super, 6, workspace, 6
+bind super, 7, workspace, 7
+bind super, 8, workspace, 8
+bind super, 9, workspace, 9
+bind super+shift, 1, moveToWorkspace, 1
+bind super+shift, 2, moveToWorkspace, 2
+bind super+shift, 3, moveToWorkspace, 3
+bind super+shift, 4, moveToWorkspace, 4
+bind super+shift, 5, moveToWorkspace, 5
+bind super+shift, 6, moveToWorkspace, 6
+bind super+shift, 7, moveToWorkspace, 7
+bind super+shift, 8, moveToWorkspace, 8
+bind super+shift, 9, moveToWorkspace, 9
+"#
+}

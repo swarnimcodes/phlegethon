@@ -1,0 +1,22 @@
+namespace phlegethon
+
+test "parses directives and binds" {
+    let c = parse_config("# hi\ngaps 4\nbind super+shift, q, close\nbind super, p, spawn, grim -g \"$(slurp)\" a,b.png\nworkspace_layout 3 monocle\nborder_focused #102030")?
+    assert c.gaps == 4
+    assert c.binds.len() == 2
+    assert c.binds[0].mods == 65
+    assert c.binds[0].keysym == 0x71
+    assert c.binds[1].action == Action.Spawn { cmd: "grim -g \"$(slurp)\" a,b.png" }
+    assert c.workspace_layouts.lookup(3) == Option<Layout>.Some(.Monocle)
+    assert c.border_focused == 0x102030ff
+}
+
+test "rejects a bad line with its number" {
+    let line = try { let _ = parse_config("gaps 4\nbind super, q, dance")?; 0 } catch { BadLine { line, .. } => line }
+    assert line == 2
+}
+
+test "the default config parses" {
+    let c = parse_config(default_config())?
+    assert c.binds.len() > 30
+}

@@ -1,0 +1,136 @@
+/// What key bindings do.
+namespace phlegethon
+
+/// The window `step` places after `id` among those on its workspace, wrapping.
+fn Wm.cycle_from(wm: Wm, id: u32, back: bool) -> u32 {
+    let ws = wm.active_ws()
+    let ids: Vec<u32> = []
+    for w in wm.windows {
+        if w.ws == ws { ids.push(w.id) }
+    }
+    let n = ids.len()
+    for i in 0..n {
+        if ids[i] == id { return ids[(i + if back { n - 1 } else { 1 }) % n] }
+    }
+    0
+}
+
+/// The window next to the focused one in direction `dir`, or zero.
+fn Wm.toward(mut wm: Wm, dir: Dir) -> u32 {
+    let from = wm.focused()
+    let .Some(i) = wm.window_index(from) else { return 0 }
+    wm.place()
+    // Monocle windows share one rectangle, so direction means order.
+    if wm.layouts[wm.windows[i].ws.to_u64()] == .Monocle && !wm.windows[i].floating {
+        return wm.cycle_from(from, dir == .Left || dir == .Up)
+    }
+    let ids: Vec<u32> = []
+    let rects: Vec<Rect> = []
+    let at: u64 = 0
+    for w in wm.windows {
+        let same = w.ws == wm.windows[i].ws
+        // Scrolled-off columns are still reachable; other outputs only if visible.
+        if same || w.visible {
+            if w.id == from { at = ids.len() }
+            ids.push(w.id)
+            rects.push(w.rect)
+        }
+    }
+    if neighbor(rects.view_of(), at, dir) is .Some(j) { ids[j] } else { 0 }
+}
+
+/// Exchanges two windows' places in the tiling order.
+fn Wm.swap(mut wm: Wm, a: u32, b: u32) {
+    let .Some(i) = wm.window_index(a) else { return }
+    let .Some(j) = wm.window_index(b) else { return }
+    if i == j { return }
+    let ws = wm.windows[i].ws
+    wm.windows[i].ws = wm.windows[j].ws
+    wm.windows[j].ws = ws
+    wm.windows.swap(i, j)
+}
+
+fn Wm.view(mut wm: Wm, ws: u32) {
+    if wm.output_of(ws) is .Some(o) {
+        wm.active = o.id
+    } else if wm.output_index(wm.active) is .Some(i) {
+        wm.outputs[i].ws = ws
+    }
+    // The focused window may not have changed, but it must be told again.
+    for s in mut wm.seats {
+        s.focus_sent = RESEND
+    }
+}
+
+/// Actions on the focused window; no-ops without one.
+fn Wm.run_on_window(mut wm: Wm, action: Action, i: u64) {
+    let id = wm.windows[i].id
+    match action {
+        .Close => wm.windows[i].closing = true,
+        .Fullscreen => wm.windows[i].fullscreen = !wm.windows[i].fullscreen,
+        .Floating => {
+            wm.windows[i].floating = !wm.windows[i].floating
+            if wm.windows[i].floating {
+                if wm.output_of(wm.windows[i].ws) is .Some(o) {
+                    let area = o.usable ?? o.area
+                    wm.windows[i].float = centred(area, area.w * 3 / 5, area.h * 3 / 5)
+                }
+            }
+        }
+        .Focus { dir } => wm.focus(wm.toward(dir)),
+        .Cycle { back } => wm.focus(wm.cycle_from(id, back)),
+        .Move { dir } => {
+            if wm.windows[i].floating {
+                let dx: i32 = match dir { .Left => -40, .Right => 40, _ => 0 }
+                let dy: i32 = match dir { .Up => -40, .Down => 40, _ => 0 }
+                wm.windows[i].float.x += dx
+                wm.windows[i].float.y += dy
+            } else {
+                wm.swap(id, wm.toward(dir))
+                wm.focus(id)
+            }
+        }
+        .Promote => {
+            let tiled = wm.tiled(wm.windows[i].ws)
+            if !tiled.is_empty() && !wm.windows[i].floating {
+                wm.swap(id, wm.windows[tiled[0]].id)
+                wm.focus(id)
+            }
+        }
+        .MoveToWorkspace { n } => {
+            wm.windows[i].ws = n
+            for s in mut wm.seats {
+                s.focus_sent = RESEND
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Runs the action of config binding `bind`.
+pub fn Wm.run(mut wm: Wm, bind: u64) {
+    let action = wm.config.binds[bind].action.clone()
+    let ws = wm.active_ws().to_u64()
+    match action {
+        .Spawn { cmd } => wm.spawns.push(cmd.clone()),
+        .Exit => wm.exiting = true,
+        .Reload => wm.reload = true,
+        .SetLayout { layout } => wm.layouts[ws] = layout,
+        .NextLayout => wm.layouts[ws] = match wm.layouts[ws] {
+            .Bsp => .Tall,
+            .Tall => .Monocle,
+            .Monocle => .Scrolling,
+            .Scrolling => .Bsp,
+        },
+        .Resize { step } => wm.ratios[ws] = std.num.clamp(wm.ratios[ws] + step, 10, 90),
+        .Workspace { n } => wm.view(n),
+        .NextOutput => {
+            if wm.output_index(wm.active) is .Some(i) {
+                wm.active = wm.outputs[(i + 1) % wm.outputs.len()].id
+            }
+        }
+        _ => {
+            if wm.window_index(wm.focused()) is .Some(i) { wm.run_on_window(action, i) }
+        }
+    }
+}

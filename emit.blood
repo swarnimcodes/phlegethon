@@ -1,0 +1,183 @@
+/// Turning the model into requests during manage and render sequences.
+namespace phlegethon
+
+/// Window management state, which river only accepts between `manage_start` and `manage_finish`.
+fn Wm.manage(mut wm: Wm, mut out: std.bytes.Bytes) {
+    wm.place()
+    for i in 0..wm.windows.len() {
+        let id = wm.windows[i].id
+        if wm.windows[i].is_new {
+            send0(mut out, id, 7)
+            wm.windows[i].is_new = false
+        }
+        if wm.windows[i].closing {
+            send0(mut out, id, 1)
+            wm.windows[i].closing = false
+        }
+
+        let edges: u32 = if wm.windows[i].floating { 0 } else { ALL_EDGES }
+        if wm.windows[i].sent_tiled != Option<u32>.Some(edges) {
+            send1(mut out, id, 9, edges)
+            wm.windows[i].sent_tiled = .Some(edges)
+        }
+
+        let screen: u32 = 0
+        if wm.windows[i].fullscreen && wm.windows[i].visible {
+            if wm.output_of(wm.windows[i].ws) is .Some(o) { screen = o.id }
+        }
+        if screen != wm.windows[i].sent_fullscreen {
+            if screen != 0 {
+                send1(mut out, id, 19, screen)
+                send0(mut out, id, 17)
+            } else {
+                send0(mut out, id, 20)
+                send0(mut out, id, 18)
+                // River forgets nothing, but the client needs its tiled size back.
+                wm.windows[i].sent_w = -1
+            }
+            wm.windows[i].sent_fullscreen = screen
+        }
+
+        // A zero size lets a floating window pick its own.
+        let unsized = wm.windows[i].floating && wm.windows[i].float.w == 0
+        let w: i32 = if unsized { 0 } else { wm.windows[i].rect.w }
+        let h: i32 = if unsized { 0 } else { wm.windows[i].rect.h }
+        if screen == 0 && (w != wm.windows[i].sent_w || h != wm.windows[i].sent_h) {
+            send2i(mut out, id, 3, w, h)
+            wm.windows[i].sent_w = w
+            wm.windows[i].sent_h = h
+        }
+    }
+
+    let target = wm.focused()
+    for i in 0..wm.seats.len() {
+        let seat = wm.seats[i].id
+        if !wm.seats[i].layer_focus && wm.seats[i].focus_sent != target {
+            if target == 0 {
+                send0(mut out, seat, 3)
+            } else {
+                send1(mut out, seat, 1, target)
+            }
+            wm.seats[i].focus_sent = target
+        }
+        if wm.seats[i].op is .Some(op) {
+            match op.phase {
+                .Starting => {
+                    send0(mut out, seat, 4)
+                    if op.resize { send0(mut out, op.window, 12) }
+                    wm.seats[i].op = .Some(Op { phase: .Active, ..op })
+                }
+                .Ending => {
+                    send0(mut out, seat, 5)
+                    if op.resize && wm.window_index(op.window).is_some() { send0(mut out, op.window, 13) }
+                    wm.seats[i].op = .None
+                }
+                .Active => {}
+            }
+        }
+    }
+
+    for k in mut wm.keys {
+        if !k.enabled {
+            send0(mut out, k.id, 2)
+            k.enabled = true
+        }
+    }
+    for p in mut wm.pointers {
+        if !p.enabled {
+            send0(mut out, p.id, 1)
+            p.enabled = true
+        }
+    }
+    // New layer surfaces open on the focused output.
+    if wm.output_index(wm.active) is .Some(i) {
+        if wm.outputs[i].layer != 0 { send0(mut out, wm.outputs[i].layer, 1) }
+    }
+    if wm.exiting {
+        if wm.version >= 4 {
+            send0(mut out, wm.manager, 6)
+        } else {
+            send0(mut out, wm.manager, 0)
+        }
+        wm.exiting = false
+    }
+
+    wm.render(mut out)
+    send0(mut out, wm.manager, 2)
+}
+
+/// Which pass of the stacking order a window belongs to, bottom first.
+fn stack_level(w: Window, focused: u32) -> u32 {
+    if w.fullscreen {
+        4
+    } else if w.floating {
+        if w.id == focused { 3 } else { 2 }
+    } else if w.id == focused {
+        1
+    } else {
+        0
+    }
+}
+
+fn Wm.borders(wm: Wm, id: u32, focused: bool, mut out: std.bytes.Bytes) {
+    let rgba = if focused { wm.config.border_focused } else { wm.config.border_unfocused }
+    let alpha = rgba & 0xff
+    let at = begin_msg(mut out, id, 8)
+    put_u32(mut out, ALL_EDGES)
+    put_i32(mut out, wm.config.border)
+    // Premultiplied, with each channel scaled to 32 bits.
+    for shift in [24u32, 16, 8] {
+        put_u32(mut out, ((rgba >> shift) & 0xff) * alpha / 255 * 0x01010101)
+    }
+    put_u32(mut out, alpha * 0x01010101)
+    end_msg(mut out, at)
+}
+
+/// Rendering state: positions, visibility, borders and stacking.
+fn Wm.render(mut wm: Wm, mut out: std.bytes.Bytes) {
+    let focused = wm.focused()
+    for level in 0..5 {
+        for i in 0..wm.windows.len() {
+            if stack_level(wm.windows[i], focused) != level { continue }
+            let id = wm.windows[i].id
+            if !wm.windows[i].visible {
+                send0(mut out, id, 4)
+                continue
+            }
+            let r = wm.windows[i].rect
+            let node = wm.windows[i].node
+            send0(mut out, id, 5)
+            send2i(mut out, node, 1, r.x, r.y)
+            send0(mut out, node, 2)
+            wm.borders(id, id == focused, mut out)
+            if wm.version >= 2 {
+                wm.clip(i, mut out)
+            }
+        }
+    }
+}
+
+/// Keeps scrolled-off columns from spilling onto the neighbouring monitor.
+fn Wm.clip(wm: Wm, i: u64, mut out: std.bytes.Bytes) {
+    let r = wm.windows[i].rect
+    let at = begin_msg(mut out, wm.windows[i].id, 21)
+    let scrolled = wm.layouts[wm.windows[i].ws.to_u64()] == .Scrolling && !wm.windows[i].floating
+    let screen = wm.output_of(wm.windows[i].ws)
+    if scrolled && screen is .Some(o) {
+        put_i32(mut out, o.area.x - r.x)
+        put_i32(mut out, o.area.y - r.y)
+        put_i32(mut out, o.area.w)
+        put_i32(mut out, o.area.h)
+    } else {
+        for _ in 0..4 {
+            put_i32(mut out, 0)
+        }
+    }
+    end_msg(mut out, at)
+}
+
+fn Wm.render_sequence(mut wm: Wm, mut out: std.bytes.Bytes) {
+    wm.place()
+    wm.render(mut out)
+    send0(mut out, wm.manager, 4)
+}

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Phlegethon
+Comment=River with the phlegethon window manager
+Exec=river -c phlegethon
+Type=Application

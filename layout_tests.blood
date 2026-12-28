@@ -1,0 +1,29 @@
+namespace phlegethon
+
+const SCREEN: Rect = Rect { x: 0, y: 0, w: 1000, h: 600 }
+
+test "bsp splits the longer side" {
+    let r = arrange(.Bsp, SCREEN, 3, 0, 50, 0)
+    assert r[0] == Rect { x: 0, y: 0, w: 500, h: 600 }
+    assert r[1] == Rect { x: 500, y: 0, w: 500, h: 300 }
+    assert r[2] == Rect { x: 500, y: 300, w: 500, h: 300 }
+}
+
+test "tall fills the stack exactly" {
+    let r = arrange(.Tall, SCREEN, 4, 0, 60, 10)
+    assert r[0].h == 580
+    assert r[3].y + r[3].h == 590
+}
+
+test "scrolling centres the focused column" {
+    let r = arrange(.Scrolling, SCREEN, 3, 2, 50, 0)
+    assert r[2].x == 250
+    assert !r[0].overlaps(SCREEN)
+}
+
+test "neighbors follow the geometry" {
+    let r = arrange(.Bsp, SCREEN, 3, 0, 50, 0)
+    assert neighbor(r.view_of(), 0, .Right).is_some()
+    assert neighbor(r.view_of(), 1, .Down) == Option<u64>.Some(2)
+    assert neighbor(r.view_of(), 0, .Left).is_none()
+}
