@@ -1,0 +1,184 @@
+/// The tray's I/O: a D-Bus connection, the `phlegethon --tray` helper that keeps the icon list,
+/// and the short-lived calls made when an icon or a menu entry is chosen.
+namespace phlegethon
+
+/// How long one call may take.
+const BUS_WAIT: u64 = 3_000_000_000
+
+/// The session bus socket.
+fn bus_path() -> str needs { std.sys.Env } {
+    let address = std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    for option in address.split(";") {
+        if !option.starts_with("unix:path=") { continue }
+        let rest: str = option[10..]
+        let end = rest.find(",") ?? rest.len()
+        let path: str = rest[0..end]
+        return path.clone()
+    }
+    let dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/tmp"
+    "$dir/bus"
+}
+
+/// Signs in as this user. The bus checks the claim against the socket's credentials.
+fn authenticate(fd: std.os.Fd) needs { std.sys.Fs, std.sys.Net } fails { std.sys.IoError, Startup } {
+    let uid = ""
+    for line in (std.sys.Fs.read_text("/proc/self/status") ?? "").split("\n") {
+        if !line.starts_with("Uid:") { continue }
+        let words = line.split("\t")
+        if words.len() > 1 { uid = words[1].clone() }
+    }
+    let hex = ""
+    for i in 0..uid.len() {
+        // A decimal digit's code in hexadecimal is `3` followed by the digit.
+        let digit: str = uid[i..i + 1]
+        hex.push("3$digit")
+    }
+    let hello = std.bytes.Bytes.new()
+    hello.push_byte(0)
+    hello.push_str("AUTH EXTERNAL $hex\r\n")
+    flush(fd, mut hello)?
+    let answer = std.bytes.Bytes.new()
+    receive(fd, mut answer)?
+    if !std.text.from_utf8_lossy(answer.view_of()).starts_with("OK") { fail Startup { why: "the session bus refused to sign in" } }
+    let begin = std.bytes.Bytes.new()
+    begin.push_str("BEGIN\r\n")
+    flush(fd, mut begin)?
+}
+
+/// Sends `call` with serial `serial` and waits for its answer.
+fn ask_bus(fd: std.os.Fd, mut rx: std.bytes.Bytes, move call: BusMsg, serial: u32) -> Option<BusMsg> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError, Startup } {
+    call.serial = serial
+    let out = call.bytes()
+    flush(fd, mut out)?
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        while next_bus_msg(mut rx) is .Some(m) {
+            if m.reply_serial == serial { return .Some(m.clone()) }
+        }
+        if std.sys.Poll.wait(mut poller, mut events, .Some(BUS_WAIT))? == 0 { return .None }
+        receive(fd, mut rx)?
+    }
+    .None
+}
+
+/// Connects, signs in and says hello, which must come before anything else.
+fn join_bus(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, Startup } {
+    authenticate(fd)?
+    let _ = ask_bus(fd, mut rx, method(BUS, "/org/freedesktop/DBus", BUS, "Hello", "", []), 1)?
+}
+
+/// Writes the icon list, and the pixels of those that are images, where the bar reads them.
+fn publish(t: Tray, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let text = ""
+    for i in 0..t.items.len() {
+        let item = t.items[i].clone()
+        if item.passive { continue }
+        let icon = TrayIcon { service: item.service.clone(), path: item.path.clone(), menu: item.menu.clone(), icon: item.icon.clone(), theme_path: item.theme_path.clone(), width: item.width, height: item.height, is_menu: item.is_menu, version: item.version }
+        if icon.icon.is_empty() && !item.pixels.is_empty() {
+            icon.file = "$path-$i-${item.version}"
+            if (try std.sys.Fs.write_atomic(icon.file, item.pixels.view_of())).is_err() {
+                std.sys.Stdio.eprintln("phlegethon: cannot write ${icon.file}")
+            }
+        }
+        text.push(tray_line(icon))
+    }
+    if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())).is_err() {
+        std.sys.Stdio.eprintln("phlegethon: cannot write $path")
+    }
+}
+
+/// Serves as the tray until the bus or the display goes away, or this program is replaced by a
+/// newer build.
+fn serve_tray(fd: std.os.Fd, list: str, display: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+    authenticate(fd)?
+    let t = Tray.new()
+    let out = std.bytes.Bytes.new()
+    let rx = std.bytes.Bytes.new()
+    t.start(mut out)
+    flush(fd, mut out)?
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        if t.changed {
+            publish(t, list)
+            t.changed = false
+        }
+        // The session bus can outlive a login, and a helper left behind would keep the next
+        // session's icons.
+        if !display.is_empty() && !(std.sys.Fs.exists(display) ?? true) { break }
+        if std.sys.Poll.wait(mut poller, mut events, .Some(5_000_000_000))? == 0 {
+            // After an upgrade the link names the deleted file: make way for the new one.
+            if (std.sys.Fs.read_link("/proc/self/exe") ?? "").ends_with(" (deleted)") { break }
+            continue
+        }
+        receive(fd, mut rx)?
+        while next_bus_msg(mut rx) is .Some(m) {
+            t.handle(m, mut out)
+        }
+        flush(fd, mut out)?
+    }
+}
+
+fn run_tray() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
+    let .Some(list) = runtime_path("tray") else { return }
+    // A helper being replaced holds the lock for a few seconds more.
+    let lock_path = "$list.lock"
+    let deadline = std.sys.Clock.now() + 12_000_000_000
+    loop {
+        if std.sys.Fs.try_lock_path(lock_path)? is .Some(lock) {
+            defer std.sys.Fs.Lock.release(move lock)
+            let fd = std.sys.Unix.connect(bus_path())?
+            defer std.sys.Net.close_quiet(move fd)
+            let dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? ""
+            let name = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? ""
+            let display = if name.is_empty() { "" } else if name.starts_with("/") { name } else { "$dir/$name" }
+            serve_tray(fd, list, display)?
+            return
+        }
+        if std.sys.Clock.now() > deadline { return }
+        std.sys.Clock.sleep(std.time.nanos(500_000_000))
+    }
+}
+
+/// Makes one call and gives the answer.
+fn call_item(move call: BusMsg) -> Option<BusMsg> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { std.sys.IoError, Startup } {
+    let fd = std.sys.Unix.connect(bus_path())?
+    defer std.sys.Net.close_quiet(move fd)
+    let rx = std.bytes.Bytes.new()
+    join_bus(fd, mut rx)?
+    ask_bus(fd, mut rx, call, 2)?
+}
+
+/// A left or right click on an icon that has no menu to show.
+fn activate_item(service: str, path: str, member: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { std.sys.IoError, Startup } {
+    let answer = call_item(method(service, path, "org.kde.StatusNotifierItem", member, "ii", [.Num(0), .Num(0)]))?
+    if answer is .Some(m) { m.kind == RETURN } else { false }
+}
+
+/// Tells an application that entry `id` of its menu was chosen.
+fn send_menu_event(service: str, path: str, id: u32) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { std.sys.IoError, Startup } {
+    let data: Val = .Variant("i", [.Num(0)])
+    let _ = call_item(method(service, path, "com.canonical.dbusmenu", "Event", "isvu", [.Num(id.to_u64()), .Text("clicked"), data, .Num(0)]))?
+}
+
+/// The rows of an application's menu, read fresh each time it opens.
+fn tray_menu_rows(service: str, path: str) -> Vec<Row> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    let rows: Vec<Row> = []
+    try {
+        let program = std.sys.Fs.read_link("/proc/self/exe") ?? "phlegethon"
+        // Lets the application fill in the menu; many do not implement it.
+        let _ = call_item(method(service, path, "com.canonical.dbusmenu", "AboutToShow", "i", [.Num(0)]))?
+        let answer = call_item(method(service, path, "com.canonical.dbusmenu", "GetLayout", "iias", [.Num(0), .Num(0xffffffff), .List([])]))?
+        if answer is .Some(m) {
+            if m.kind == RETURN && m.body.len() == 2 { menu_entries(m.body[1], "", program, service, path, mut rows, 0) }
+        }
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("phlegethon: cannot read the menu"),
+        Startup { why } => std.sys.Stdio.eprintln("phlegethon: $why"),
+    }
+    if rows.is_empty() { rows.push(status_row("This application offers no menu")) }
+    rows
+}

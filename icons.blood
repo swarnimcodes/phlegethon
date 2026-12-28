@@ -12,9 +12,14 @@ pub fn icon_candidates(name: str, theme: str, data_dirs: Vec<str>) -> Vec<str> {
         for size in ["48x48", "64x64", "scalable"] {
             folders.push("$dir/icons/$theme/$size/apps")
         }
+        // Tray icons are kept with the small status images.
+        for size in ["22x22", "24x24"] {
+            folders.push("$dir/icons/$theme/$size/panel")
+            folders.push("$dir/icons/$theme/$size/status")
+        }
     }
     for dir in data_dirs {
-        for size in ["scalable", "256x256", "128x128", "64x64", "48x48", "32x32"] {
+        for size in ["scalable", "256x256", "128x128", "64x64", "48x48", "32x32", "24x24", "22x22"] {
             folders.push("$dir/icons/hicolor/$size/apps")
         }
         folders.push("$dir/icons/$theme/48x48/devices")

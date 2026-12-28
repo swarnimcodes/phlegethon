@@ -2,7 +2,7 @@
 namespace phlegethon
 
 /// How often the bar's clock and battery are read, in nanoseconds.
-const STATUS_EVERY: u64 = 5_000_000_000
+const STATUS_EVERY: u64 = 3_000_000_000
 
 pub struct Startup {
     why: str
@@ -82,7 +82,7 @@ fn flush(fd: std.os.Fd, mut out: std.bytes.Bytes) needs { std.sys.Net } fails { 
 
 /// Carries out the bar's memory jobs, then flushes, sending new descriptors with the bytes.
 /// `pools` maps a `wl_shm_pool` id to our descriptor for its memory.
-fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.bytes.Bytes) needs { Gfx, Images, Shapes, Strokes, Sys, std.sys.Net } fails { std.sys.IoError, Startup } {
+fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut icons: Map<str, u64>, dirs: Vec<str>, mut out: std.bytes.Bytes) needs { Gfx, Images, Pixels, Shapes, Strokes, Sys, std.sys.Fs, std.sys.Net } fails { std.sys.IoError, Startup } {
     let fds: Vec<i32> = []
     let closing: Vec<i32> = []
     for job in wm.shm_jobs {
@@ -94,7 +94,7 @@ fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.byt
                 fds.push(memory)
             }
             .Paint { pool, offset, width, ops } => if pools.lookup(pool) is .Some(memory) {
-                paint(memory, offset, width, wm.bar_height(), ops, wm.config.theme.font, wm.config.theme.mono_font)
+                paint(memory, offset, width, wm.bar_height(), ops, wm.config.theme, mut icons, dirs)
             },
             .PaintOsd { pool, offset, level, reading, alpha } => if pools.lookup(pool) is .Some(memory) {
                 paint_osd(memory, offset, level, reading, alpha, wm.config.theme)
@@ -199,24 +199,53 @@ fn battery_percent() -> u32 needs { std.sys.Fs } {
     0
 }
 
-/// Battery charge and local time, for the right end of the bar.
-fn status_text() -> str needs { std.sys.Clock, std.sys.Fs } {
-    let text = ""
+fn first_line(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    text.trim().clone()
+}
+
+/// 0 when Bluetooth is off, 1 when on, 2 with a device connected, -1 without an adapter.
+fn bluetooth_state() -> i32 needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("/sys/class/bluetooth") ?? []
+    if entries.is_empty() { return -1 }
+    for e in entries {
+        // Connections appear beside the adapter, as `hci0:11`.
+        if e.name.contains(":") { return 2 }
+    }
+    for e in std.sys.Fs.list("/sys/class/rfkill") ?? [] {
+        let name = e.name.clone()
+        let dir = "/sys/class/rfkill/$name"
+        if first_line("$dir/type") == "bluetooth" && first_line("$dir/soft") == "0" { return 1 }
+    }
+    0
+}
+
+/// Everything the bar shows besides windows: the time and the state of the machine.
+fn read_status() -> Status needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let s = Status { tray: [] }
+    if runtime_path("tray") is .Some(path) { s.tray = parse_tray(std.sys.Fs.read_text(path) ?? "") }
+    if parse_wireless(std.sys.Fs.read_text("/proc/net/wireless") ?? "") is .Some(bars) { s.wifi = bars }
+    s.bluetooth = bluetooth_state()
+    if parse_wpctl(output_of_command("wpctl", ["get-volume", "@DEFAULT_AUDIO_SINK@"])) is .Some(r) {
+        s.volume = r.percent.to_i32()
+        s.muted = r.muted
+    }
     for name in ["BAT0", "BAT1"] {
         let dir = "/sys/class/power_supply/$name"
-        let charge = std.sys.Fs.read_text("$dir/capacity") ?? ""
-        if charge.is_empty() { continue }
-        let state = std.sys.Fs.read_text("$dir/status") ?? ""
-        let plus = if state.trim() == "Charging" { "+" } else { "" }
-        text.push("bat ${charge.trim()}%$plus   ")
+        let charge = first_line("$dir/capacity")
+        if (try std.num.parse_u64(charge)).ok() is .Some(n) {
+            s.battery = std.num.min(n, 100).to_u32().to_i32()
+            s.charging = first_line("$dir/status") == "Charging"
+            break
+        }
     }
     if (try std.time.local(std.sys.Clock.wall())).ok() is .Some(now) {
         let day = std.time.weekday_short(std.time.weekday(now.date))
         let month = std.time.month_short(now.date.month)
         let date: u8 = now.date.day
-        text.push("$day $date $month  ${two_digits(now.time.hour)}:${two_digits(now.time.minute)}")
+        s.clock = "$day $date $month  ${two_digits(now.time.hour)}:${two_digits(now.time.minute)}"
     }
-    text
+    s
 }
 
 fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError, Startup } {
@@ -244,7 +273,7 @@ fn socket_path() -> str needs { std.sys.Env } fails { Startup } {
 }
 
 /// Binds the globals, then handles events until river says to stop.
-fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes, Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Pixels, Shapes, Strokes, Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
     let out = std.bytes.Bytes.new()
     let rx = std.bytes.Bytes.new()
     // wl_display.get_registry is id 2; wl_display.sync, id 3, marks the end of the globals.
@@ -258,6 +287,8 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
     let compositor = Global {}
     let shm = Global {}
     let libinput = Global {}
+    let wl_seat = Global {}
+    let cursor_shapes = Global {}
     let synced = false
     while !synced {
         receive(fd, mut rx)?
@@ -275,6 +306,8 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
                 "wl_compositor" => compositor = found,
                 "wl_shm" => shm = found,
                 "river_libinput_config_v1" => libinput = found,
+                "wl_seat" => wl_seat = found,
+                "wp_cursor_shape_manager_v1" => cursor_shapes = found,
                 _ => {}
             }
         }
@@ -309,12 +342,26 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
         next += 1
         bind_global(mut out, libinput, "river_libinput_config_v1", 1, libinput_id)
     }
+    let wl_seat_id: u32 = 0
+    if wl_seat.name != 0 {
+        wl_seat_id = next
+        next += 1
+        bind_global(mut out, wl_seat, "wl_seat", std.num.min(wl_seat.version, 5), wl_seat_id)
+    }
+    let cursor_id: u32 = 0
+    if cursor_shapes.name != 0 {
+        cursor_id = next
+        next += 1
+        bind_global(mut out, cursor_shapes, "wp_cursor_shape_manager_v1", 1, cursor_id)
+    }
     let manager_id = next
     bind_global(mut out, manager, "river_window_manager_v1", version, manager_id)
     let wm = Wm.open(load_config(), manager_id, xkb_id, layer_id, version, manager_id + 1)
     wm.compositor = compositor_id
     wm.shm = shm_id
     wm.libinput = libinput_id
+    wm.wl_seat = wl_seat_id
+    wm.cursor_shapes = cursor_id
     // Read the path now: after an upgrade the link would point at the deleted old binary.
     let program = std.sys.Fs.read_link("/proc/self/exe") ?? ""
     let state = session_path()
@@ -322,17 +369,22 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
         wm.resume = parse_session(std.sys.Fs.read_text(path) ?? "")
     }
     let saved = ""
-    if !restarted {
-        for cmd in wm.config.startup {
-            spawn(cmd)
-        }
-    }
+    if !restarted { wm.startup = wm.config.startup.clone() }
 
     // Waiting with a timeout keeps the bar's clock running while river is quiet.
     let poller = std.sys.Poll.open()?
     std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     let events: Vec<std.sys.PollEvent> = []
     let pools: Map<u32, i32> = Map.new()
+    let icons: Map<str, u64> = Map.new()
+    let dirs = data_dirs()
+    // Its own process, so that a misbehaving application cannot take the window manager down.
+    if wm.config.bar && !program.is_empty() {
+        let quoted = shell_quote(program)
+        spawn("$quoted --tray")
+    }
+    let tray_list = runtime_path("tray")
+    let tray_seen = ""
     let due: u64 = 0
     // Checked once a second: a changed theme file, and the launcher asking for a reload.
     let look: u64 = 0
@@ -342,6 +394,13 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
     loop {
         if std.sys.Clock.now() >= look {
             look = std.sys.Clock.now() + WATCH_EVERY
+            if tray_list is .Some(path) {
+                let listed = std.sys.Fs.read_text(path) ?? ""
+                if listed != tray_seen {
+                    tray_seen = listed.clone()
+                    due = 0
+                }
+            }
             let power = plugged_in()
             if power_change(power_seen, power) is .Some(level) {
                 wm.show_level(level, Reading { percent: battery_percent(), muted: false }, std.sys.Clock.now(), mut out)
@@ -368,15 +427,17 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
             }
         }
         if wm.bar_on() && std.sys.Clock.now() >= due {
-            wm.set_status(status_text(), mut out)
+            wm.set_status(read_status(), mut out)
             due = std.sys.Clock.now() + STATUS_EVERY
         }
         for (level, change) in wm.levels {
             if adjust(level, change) is .Some(reading) { wm.show_level(level, reading, std.sys.Clock.now(), mut out) }
+            // The bar shows the volume too.
+            due = 0
         }
         wm.levels = []
         let frame = wm.animate_osd(std.sys.Clock.now(), mut out)
-        present(fd, mut wm, mut pools, mut out)?
+        present(fd, mut wm, mut pools, mut icons, dirs, mut out)?
         if state is .Some(path) && wm.snapshot() is .Some(now) {
             if now != saved {
                 if (try std.sys.Fs.write_atomic(path, std.bytes.of_str(now).view_of())).is_err() {
@@ -432,14 +493,46 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             std.sys.Stdio.write_out(default_commands())?
             return 0
         }
+        let arguments = std.os.args()
+        for i in 1..arguments.len() {
+            if arguments[i - 1] != "--menu" { continue }
+            let which = arguments[i].clone()
+            if which == "tray" {
+                if i + 2 >= arguments.len() { return 2 }
+                which = "tray\t${arguments[i + 1]}\t${arguments[i + 2]}"
+            } else if which != "wifi" && which != "bluetooth" {
+                return 2
+            }
+            provide { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
+            return 0
+        }
+        if std.os.args().contains("--tray") {
+            run_tray()?
+            return 0
+        }
+        for i in 1..arguments.len() {
+            if arguments[i - 1] == "--tray-activate" && i + 2 < arguments.len() {
+                let (service, path, member) = (arguments[i].clone(), arguments[i + 1].clone(), arguments[i + 2].clone())
+                if !activate_item(service, path, member)? && member == "Activate" && i + 3 < arguments.len() {
+                    let which = "tray\t$service\t${arguments[i + 3]}"
+                    provide { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
+                }
+                return 0
+            }
+            if arguments[i - 1] == "--tray-event" && i + 2 < arguments.len() {
+                let id = (std.num.parse_u64(arguments[i + 2]) ?? 0).to_u32()
+                send_menu_event(arguments[i], arguments[i + 1], id)?
+                return 0
+            }
+        }
         if std.os.args().contains("--launcher") {
-            provide { Gfx, Images, Receive, Shapes, Sys, Xkb } { run_launcher()? }
+            provide { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher("")? }
             return 0
         }
         let fd = std.sys.Unix.connect(socket_path()?)?
         defer std.sys.Net.close_quiet(move fd)
         let restarted = std.os.args().contains("--restarted")
-        provide { Gfx, Images, Shapes, Strokes, Sys } { session(fd, restarted)? }
+        provide { Gfx, Images, Pixels, Shapes, Strokes, Sys } { session(fd, restarted)? }
         0
     } catch {
         Startup { why } => {

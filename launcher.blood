@@ -4,6 +4,7 @@ namespace phlegethon
 /// Transparent space around the panel, for its shadow.
 pub const SHADOW: i32 = 24
 pub const PANEL_W: i32 = 640
+pub const MENU_W: i32 = 340
 pub const INPUT_H: i32 = 60
 pub const ROW_H: i32 = 44
 pub const ROWS: u64 = 7
@@ -42,6 +43,10 @@ pub enum Act {
     Reload
     /// Put this text on the clipboard.
     Copy(str)
+    /// Ask for the password of this network.
+    Ask(str)
+    /// Run while the panel stays open.
+    Do(Job)
 }
 
 pub struct Row {
@@ -51,6 +56,11 @@ pub struct Row {
     icon: str
     /// A colour to show in place of an icon, or zero.
     swatch: u32 = 0
+    /// A drawn status icon to show in place of an image, and how strong to draw it.
+    glyph: Option<Glyph> = .None
+    level: i32 = 0
+    /// The thing currently in use.
+    marked: bool = false
     act: Act
 }
 
@@ -59,6 +69,13 @@ pub struct Launcher {
     /// Launch counts by app name.
     uses: Map<str, u32>
     commands: Vec<Command>
+    /// The dropdown's name, or empty for the application launcher.
+    title: str = ""
+    /// The dropdown's rows.
+    items: Vec<Row>
+    /// The network whose password is being typed.
+    secret: str = ""
+    panel: i32 = PANEL_W
     query: str = ""
     rows: Vec<Row>
     selected: u64 = 0
@@ -69,12 +86,36 @@ pub struct Launcher {
 
 pub fn Launcher.open(move apps: Vec<App>, move uses: Map<str, u32>, move commands: Vec<Command>) -> Launcher {
     sort_by_name(mut apps)
-    let l = Launcher { apps, uses, commands, rows: [], chosen: .None }
+    let l = Launcher { apps, uses, commands, items: [], rows: [], chosen: .None }
     l.search_again()
     l
 }
 
-pub fn Launcher.width() -> i32 { PANEL_W + 2 * SHADOW }
+/// A dropdown: a narrower panel over a fixed list.
+pub fn Launcher.menu(title: str, move items: Vec<Row>) -> Launcher {
+    let l = Launcher { apps: [], uses: Map.new(), commands: [], items, rows: [], chosen: .None, title: title.clone(), panel: MENU_W }
+    l.search_again()
+    l
+}
+
+/// What the input line shows.
+pub fn Launcher.typed(l: Launcher) -> str {
+    if l.secret.is_empty() { return l.query.clone() }
+    let dots = ""
+    for i in 0..l.query.len() {
+        // One dot a character: continuation bytes of UTF-8 are not characters.
+        if l.query.byte(i) & 0xc0 != 0x80 { dots.push("•") }
+    }
+    dots
+}
+
+/// What the input line says before anything is typed.
+pub fn Launcher.placeholder(l: Launcher) -> str {
+    if !l.secret.is_empty() { return "Password for ${l.secret}" }
+    if l.title.is_empty() { "Search applications" } else { l.title.clone() }
+}
+
+pub fn Launcher.width(l: Launcher) -> i32 { l.panel + 2 * SHADOW }
 
 pub fn Launcher.height() -> i32 {
     INPUT_H + ROWS.to_u32().to_i32() * ROW_H + FOOT + 2 * SHADOW
@@ -87,7 +128,15 @@ pub fn Launcher.first_row(l: Launcher) -> u64 {
 
 fn Launcher.search_again(mut l: Launcher) {
     let rows: Vec<Row> = []
-    if l.query.starts_with("=") {
+    if !l.secret.is_empty() {
+        let name = l.secret.clone()
+        rows.push(Row { title: "Connect", detail: "Return", icon: "", glyph: .Some(.Wifi), level: 3, act: .Do(join_job(name, l.query)) })
+    } else if !l.title.is_empty() {
+        let wanted = lower(l.query)
+        for r in l.items {
+            if wanted.is_empty() || lower(r.title).contains(wanted) { rows.push(r.clone()) }
+        }
+    } else if l.query.starts_with("=") {
         let typed: str = l.query[1..]
         rows.push(sum_row(typed.trim(), l.query))
     } else if l.answer_row() is .Some(row) {
@@ -109,7 +158,8 @@ fn Launcher.search_again(mut l: Launcher) {
         }
     }
     l.rows = rows
-    l.selected = 0
+    // Return on what is already connected would disconnect it, so do not start there.
+    l.selected = if l.rows.len() > 1 && l.rows[0].marked && l.query.is_empty() { 1 } else { 0 }
 }
 
 /// The answer to what is typed, if it is a calculation and no application is called that.
@@ -199,6 +249,12 @@ pub fn Launcher.choose(mut l: Launcher) {
         l.search_again()
         return
     }
+    if l.rows[l.selected].act is .Ask(name) {
+        l.secret = name.clone()
+        l.query = ""
+        l.search_again()
+        return
+    }
     l.chosen = .Some(l.rows[l.selected].act.clone())
     l.done = true
 }
@@ -232,7 +288,7 @@ pub fn Launcher.key(mut l: Launcher, sym: u32, text: str, ctrl: bool) {
 /// The row under the point, in surface coordinates.
 pub fn Launcher.row_at(l: Launcher, x: i32, y: i32) -> Option<u64> {
     let top = SHADOW + INPUT_H
-    if x < SHADOW || x >= SHADOW + PANEL_W || y < top { return .None }
+    if x < SHADOW || x >= SHADOW + l.panel || y < top { return .None }
     let row = l.first_row() + ((y - top) / ROW_H).to_u32().to_u64()
     if row < l.first_row() + ROWS && row < l.rows.len() { .Some(row) } else { .None }
 }
@@ -240,5 +296,5 @@ pub fn Launcher.row_at(l: Launcher, x: i32, y: i32) -> Option<u64> {
 /// Whether the point is on the panel rather than the transparent surround.
 pub fn Launcher.inside(l: Launcher, x: i32, y: i32) -> bool {
     let rows = std.num.min(std.num.max(l.rows.len(), 1), ROWS).to_u32().to_i32()
-    x >= SHADOW && x < SHADOW + PANEL_W && y >= SHADOW && y < SHADOW + INPUT_H + rows * ROW_H + FOOT
+    x >= SHADOW && x < SHADOW + l.panel && y >= SHADOW && y < SHADOW + INPUT_H + rows * ROW_H + FOOT
 }

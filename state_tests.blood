@@ -108,3 +108,16 @@ test "the previous workspace toggles between the last two" {
         assert wm.active_ws() == expected
     }
 }
+
+test "startup programs wait for river's first sequence, and run once" {
+    let out = std.bytes.Bytes.new()
+    let wm = Wm.open(parse_config("")?, MANAGER, 11, 0, 4, 20)
+    wm.startup = ["swaybg"]
+    wm.handle(event(MANAGER, 7, [OUTPUT]), mut out)
+    assert wm.spawns.is_empty()
+    wm.handle(event(MANAGER, 2, []), mut out)
+    assert wm.spawns == ["swaybg"]
+    wm.spawns = []
+    wm.handle(event(MANAGER, 2, []), mut out)
+    assert wm.spawns.is_empty()
+}

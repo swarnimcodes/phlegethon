@@ -3,9 +3,11 @@
 namespace phlegethon
 
 /// The bar is this tall unless the font needs more.
-pub const BAR_H: i32 = 24
+pub const BAR_H: i32 = 28
+/// Room kept for the clock in the middle, which the title stops short of.
+const CLOCK_W: i32 = 190
 /// Width of one clickable workspace number.
-const CELL_W: i32 = 24
+pub const CELL_W: i32 = 24
 const PAD: i32 = 10
 /// Space between the bar's edge and the first workspace.
 pub const BAR_INSET: i32 = 4
@@ -14,14 +16,29 @@ const ARGB: u32 = 0
 
 /// What to draw in a bar. Colours are `0xRRGGBB`.
 pub enum DrawOp {
-    /// The rounded bar itself.
-    Panel { color: u32, radius: i32 }
+    /// The left piece: a panel from the edge to just past `title`, which begins at `x`.
+    Left { x: i32, room: i32, title: str, color: u32, panel: u32, radius: i32 }
+    /// The middle piece, a panel fitted around `text`.
+    Clock { text: str, color: u32, panel: u32, radius: i32 }
+    Panel { x: i32, w: i32, color: u32, radius: i32 }
     /// A rounded block inset from the top and bottom, behind a workspace number.
     Chip { x: i32, w: i32, color: u32 }
     /// Text centred in the `w` pixels from `x`.
     Label { x: i32, w: i32, text: str, color: u32 }
-    /// `status` against the right edge, and `title` in what is left after `x`.
-    Line { x: i32, title: str, status: str, title_color: u32, status_color: u32 }
+    /// A status icon at `x`. `level` fills the battery and counts the Wi-Fi arcs.
+    Icon { x: i32, glyph: Glyph, level: i32, color: u32, faint: u32 }
+    /// An application's own icon at `x`.
+    AppIcon { x: i32, icon: TrayIcon }
+}
+
+@derive(Copy)
+pub enum Glyph {
+    Wifi
+    Bluetooth
+    Speaker
+    Muted
+    Battery
+    Bolt
 }
 
 pub enum ShmJob {
@@ -53,14 +70,18 @@ pub struct Bar {
 }
 
 /// Tall enough for the theme's fonts, taking the number that ends a setting as its point size.
-pub fn Wm.bar_height(wm: Wm) -> i32 {
+pub fn bar_height_for(theme: Theme) -> i32 {
     let height = BAR_H
-    for font in [wm.config.theme.font.clone(), wm.config.theme.mono_font.clone()] {
+    for font in [theme.font.clone(), theme.mono_font.clone()] {
         let words = font.split(" ")
         let points = std.num.parse_u64(words[words.len() - 1]) ?? 0
         if points <= 72 { height = std.num.max(height, points.to_u32().to_i32() * 2 + 2) }
     }
     height
+}
+
+pub fn Wm.bar_height(wm: Wm) -> i32 {
+    bar_height_for(wm.config.theme)
 }
 
 pub fn Wm.bar_on(wm: Wm) -> bool {
@@ -166,6 +187,31 @@ fn Wm.bar_cells(wm: Wm, output: u32) -> Vec<u32> {
     cells
 }
 
+fn Wm.status_ops(wm: Wm, mut ops: Vec<DrawOp>, slot: Slot, at: i32, fg: u32, muted: u32, accent: u32, faint: u32) {
+    if slot.module is .Tray(i) {
+        ops.push(.AppIcon { x: at + 5, icon: wm.status.tray[i].clone() })
+        return
+    }
+    let (glyph, level, color): (Glyph, i32, u32) = match slot.module {
+        .Wifi => (.Wifi, wm.status.wifi, if wm.status.wifi > 0 { fg } else { muted }),
+        .Bluetooth => (.Bluetooth, 0, match wm.status.bluetooth {
+            2 => accent,
+            1 => fg,
+            _ => faint,
+        }),
+        .Volume => (if wm.status.muted { .Muted } else { .Speaker }, 0, if wm.status.muted { muted } else { fg }),
+        .Battery => if wm.status.charging { (.Bolt, 0, accent) } else { (.Battery, wm.status.battery, fg) },
+        .Tray(_) => return,
+    }
+    ops.push(.Icon { x: at + 5, glyph, level, color, faint })
+    let number = match slot.module {
+        .Volume => wm.status.volume,
+        .Battery => wm.status.battery,
+        _ => return,
+    }
+    ops.push(.Label { x: at + 24, w: slot.w - 24, text: "$number%", color })
+}
+
 /// Positions the bars and commits a new buffer for each whose content changed.
 fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
     let bar_height = wm.bar_height()
@@ -206,10 +252,16 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
         for k in 0..cells.len() {
             key.push("${cells[k]}:${visible[k]},")
         }
-        key.push("${wm.status}\n$title")
+        key.push("${wm.hover}${wm.status}\n$title")
         if key == wm.bars[i].shown { continue }
 
-        let ops: Vec<DrawOp> = [.Panel { color: theme.background >> 8, radius }]
+        let panel = theme.background >> 8
+        let slots = module_slots(wm.status)
+        let right = modules_width(slots)
+        let cells_end = BAR_INSET + cells.len().to_u32().to_i32() * CELL_W
+        let middle = (width - CLOCK_W) / 2
+        let room = std.num.max(middle - cells_end - 2 * PAD, 0)
+        let ops: Vec<DrawOp> = [.Left { x: cells_end + PAD, room, title: title.clone(), color: fg, panel, radius }]
         let x: i32 = BAR_INSET
         for k in 0..cells.len() {
             let ws = cells[k]
@@ -225,10 +277,19 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
             } else if visible[k] {
                 ops.push(.Chip { x, w: CELL_W, color: other })
             }
+            if wm.hover == .Cell(k) && ws != o.ws && !visible[k] { ops.push(.Chip { x, w: CELL_W, color: other }) }
             ops.push(.Label { x, w: CELL_W, text: "$ws", color: ink })
             x += CELL_W
         }
-        ops.push(.Line { x: x + PAD, title: title.clone(), status: wm.status.clone(), title_color: fg, status_color: muted })
+        if !wm.status.clock.is_empty() {
+            ops.push(.Clock { text: wm.status.clock.clone(), color: fg, panel, radius })
+        }
+        if right > 0 { ops.push(.Panel { x: width - right, w: right, color: panel, radius }) }
+        for slot in slots {
+            let at = width - right + slot.x
+            if wm.hover == .Status(slot.module) { ops.push(.Chip { x: at, w: slot.w, color: other }) }
+            wm.status_ops(mut ops, slot, at, fg, muted, accent, other)
+        }
         let flip = wm.bars[i].flip
         let frame = (width * bar_height * 4).to_u32().to_u64()
         wm.shm_jobs.push(.Paint { pool: wm.bars[i].pool, offset: if flip { frame } else { 0 }, width, ops })
@@ -253,7 +314,8 @@ fn Wm.render_bars(mut wm: Wm, mut out: std.bytes.Bytes) {
     }
 }
 
-/// Switches workspace for each seat that clicked a number since the last manage sequence.
+/// Acts on each seat that clicked the bar since the last manage sequence: a workspace number
+/// shows that workspace, and a status icon runs its command.
 fn Wm.click_bars(mut wm: Wm) {
     for s in 0..wm.seats.len() {
         let clicked = wm.seats[s].clicked
@@ -261,19 +323,38 @@ fn Wm.click_bars(mut wm: Wm) {
         if clicked == 0 { continue }
         for i in 0..wm.bars.len() {
             if wm.bars[i].shell != clicked { continue }
-            let local = wm.seats[s].x - wm.bars[i].x
-            if local < BAR_INSET { continue }
-            let k = ((local - BAR_INSET) / CELL_W).to_u32().to_u64()
-            if k >= wm.bars[i].cells.len() { continue }
-            let ws = wm.bars[i].cells[k]
-            wm.active = wm.bars[i].output
-            wm.view(ws)
+            match wm.hit(i, wm.seats[s].x - wm.bars[i].x) {
+                .Status(module) => wm.click_module(module),
+                .Cell(k) => {
+                    let ws = wm.bars[i].cells[k]
+                    wm.active = wm.bars[i].output
+                    wm.view(ws)
+                }
+                .Nothing => {}
+            }
         }
     }
 }
 
-/// Sets the text on the right of the bar and asks river for a sequence to draw it in.
-pub fn Wm.set_status(mut wm: Wm, move status: str, mut out: std.bytes.Bytes) {
+fn Wm.click_module(mut wm: Wm, module: Module) {
+    let name = match module {
+        .Wifi => "wifi",
+        .Bluetooth => "bluetooth",
+        .Volume => "volume",
+        .Battery => "battery",
+        // Tray icons care which button was used, so the pointer handles them.
+        .Tray(_) => return,
+    }
+    // A later line in the config replaces an earlier one, and the built-in default.
+    let command = ""
+    for (key, value) in wm.config.clicks {
+        if key == name { command = value.clone() }
+    }
+    if !command.is_empty() { wm.spawns.push(command) }
+}
+
+/// Sets what the bar shows and asks river for a sequence to draw it in.
+pub fn Wm.set_status(mut wm: Wm, move status: Status, mut out: std.bytes.Bytes) {
     if status == wm.status { return }
     wm.status = status
     if wm.bar_on() { send0(mut out, wm.manager, 3) }

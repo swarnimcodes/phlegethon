@@ -1,0 +1,333 @@
+/// The D-Bus wire format, as much of it as the tray needs. No I/O.
+namespace phlegethon
+
+/// A value to send or one received. Variants are unwrapped on the way in, so `Variant` is only
+/// used when building a message.
+pub enum Val {
+    Num(u64)
+    Text(str)
+    /// An array of bytes.
+    Blob(Vec<u8>)
+    /// An array, a struct or a dictionary entry.
+    List(Vec<Val>)
+    /// A signature and the one value it describes.
+    Variant(str, Vec<Val>)
+}
+
+pub const CALL: u8 = 1
+pub const RETURN: u8 = 2
+pub const ERROR: u8 = 3
+pub const SIGNAL: u8 = 4
+
+pub struct BusMsg {
+    kind: u8
+    serial: u32 = 0
+    reply_serial: u32 = 0
+    path: str = ""
+    interface: str = ""
+    member: str = ""
+    error: str = ""
+    destination: str = ""
+    sender: str = ""
+    signature: str = ""
+    body: Vec<Val>
+}
+
+fn byte_of(s: str, i: u64) -> u8 { s.byte(i) }
+
+/// Where the complete type that starts at `i` in `sig` ends.
+fn type_end(sig: str, i: u64) -> u64 {
+    if i >= sig.len() { return sig.len() }
+    let c = byte_of(sig, i)
+    if c == 'a' { return type_end(sig, i + 1) }
+    if c != '(' && c != '{' { return i + 1 }
+    let depth: u64 = 0
+    for k in i..sig.len() {
+        let d = byte_of(sig, k)
+        if d == '(' || d == '{' { depth += 1 }
+        if d == ')' || d == '}' {
+            depth -= 1
+            if depth == 0 { return k + 1 }
+        }
+    }
+    sig.len()
+}
+
+fn alignment(c: u8) -> u64 {
+    if c == 'y' || c == 'g' || c == 'v' {
+        1
+    } else if c == 'n' || c == 'q' {
+        2
+    } else if c == 'x' || c == 't' || c == 'd' || c == '(' || c == '{' {
+        8
+    } else {
+        4
+    }
+}
+
+fn pad(mut out: std.bytes.Bytes, to: u64) {
+    while out.len() % to != 0 {
+        out.push_byte(0)
+    }
+}
+
+fn put_le(mut out: std.bytes.Bytes, value: u64, size: u64) {
+    for i in 0..size {
+        out.push_byte(((value >> (i * 8)) & 0xff).to_u8())
+    }
+}
+
+/// Writes `value` as the type `sig`. `out` must start where the message does.
+fn marshal(mut out: std.bytes.Bytes, sig: str, value: Val) {
+    let c = byte_of(sig, 0)
+    pad(mut out, alignment(c))
+    if c == 'v' {
+        if value is .Variant(inner, held) {
+            marshal_signature(mut out, inner)
+            if held.len() == 1 { marshal(mut out, inner, held[0]) }
+        }
+        return
+    }
+    match value {
+        .Num(n) => put_le(mut out, n, if c == 'y' { 1 } else if c == 'n' || c == 'q' { 2 } else if c == 'x' || c == 't' || c == 'd' { 8 } else { 4 }),
+        .Text(s) => {
+            if c == 'g' {
+                marshal_signature(mut out, s)
+            } else {
+                put_le(mut out, s.len(), 4)
+                out.push_str(s)
+                out.push_byte(0)
+            }
+        }
+        .Blob(bytes) => {
+            put_le(mut out, bytes.len(), 4)
+            for b in bytes {
+                out.push_byte(b)
+            }
+        }
+        .List(items) => {
+            if c == 'a' {
+                let at = out.len()
+                put_le(mut out, 0, 4)
+                let element: str = sig[1..]
+                pad(mut out, alignment(byte_of(element, 0)))
+                let start = out.len()
+                for item in items {
+                    marshal(mut out, element, item)
+                }
+                let size = out.len() - start
+                let word = out.slice_mut(at, at + 4)
+                for i in 0..4u64 {
+                    word[i] = ((size >> (i * 8)) & 0xff).to_u8()
+                }
+            } else {
+                let i: u64 = 1
+                for item in items {
+                    let end = type_end(sig, i)
+                    let member: str = sig[i..end]
+                    marshal(mut out, member, item)
+                    i = end
+                }
+            }
+        }
+        .Variant(_, _) => {}
+    }
+}
+
+fn marshal_signature(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte((s.len() & 0xff).to_u8())
+    out.push_str(s)
+    out.push_byte(0)
+}
+
+fn header_field(code: u64, sig: str, move value: Val) -> Val {
+    .List([.Num(code), .Variant(sig.clone(), [value])])
+}
+
+/// The bytes of `m`, to be sent with serial `m.serial`.
+pub fn BusMsg.bytes(m: BusMsg) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    let at: u64 = 0
+    for value in m.body {
+        let end = type_end(m.signature, at)
+        let one: str = m.signature[at..end]
+        marshal(mut body, one, value)
+        at = end
+    }
+    let fields: Vec<Val> = []
+    if !m.path.is_empty() { fields.push(header_field(1, "o", .Text(m.path.clone()))) }
+    if !m.interface.is_empty() { fields.push(header_field(2, "s", .Text(m.interface.clone()))) }
+    if !m.member.is_empty() { fields.push(header_field(3, "s", .Text(m.member.clone()))) }
+    if !m.error.is_empty() { fields.push(header_field(4, "s", .Text(m.error.clone()))) }
+    if m.reply_serial != 0 { fields.push(header_field(5, "u", .Num(m.reply_serial.to_u64()))) }
+    if !m.destination.is_empty() { fields.push(header_field(6, "s", .Text(m.destination.clone()))) }
+    if !m.sender.is_empty() { fields.push(header_field(7, "s", .Text(m.sender.clone()))) }
+    if !m.signature.is_empty() { fields.push(header_field(8, "g", .Text(m.signature.clone()))) }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('l')
+    out.push_byte(m.kind)
+    out.push_byte(0)
+    out.push_byte(1)
+    put_le(mut out, body.len(), 4)
+    put_le(mut out, m.serial.to_u64(), 4)
+    marshal(mut out, "a(yv)", .List(fields))
+    pad(mut out, 8)
+    for i in 0..body.len() {
+        out.push_byte(body.view_of()[i])
+    }
+    out
+}
+
+/// Reads values out of one message. Running past the end gives zeros, never a fault.
+struct Reader {
+    data: Vec<u8>
+    at: u64 = 0
+}
+
+fn Reader.align(mut r: Reader, to: u64) {
+    r.at = (r.at + to - 1) / to * to
+}
+
+fn Reader.number(mut r: Reader, size: u64) -> u64 {
+    r.align(size)
+    let value: u64 = 0
+    for i in 0..size {
+        if r.at + i < r.data.len() { value |= r.data[r.at + i].to_u64() << (i * 8) }
+    }
+    r.at += size
+    value
+}
+
+/// A string of `n` bytes followed by a NUL.
+fn Reader.text(mut r: Reader, n: u64) -> str {
+    let found = if r.at + n <= r.data.len() { std.text.from_utf8_lossy(r.data.view_of()[r.at..r.at + n]) } else { "" }
+    r.at += n + 1
+    found
+}
+
+fn Reader.value(mut r: Reader, sig: str, depth: u32) -> Val {
+    let c = byte_of(sig, 0)
+    r.align(alignment(c))
+    if depth > 32 { return .Num(0) }
+    if c == 's' || c == 'o' {
+        let n = r.number(4)
+        return .Text(r.text(n))
+    }
+    if c == 'g' {
+        let n = r.number(1)
+        return .Text(r.text(n))
+    }
+    if c == 'v' {
+        let n = r.number(1)
+        let inner = r.text(n)
+        if inner.is_empty() { return .Num(0) }
+        return r.value(inner, depth + 1)
+    }
+    if c == 'a' {
+        let size = r.number(4)
+        let element: str = sig[1..]
+        r.align(alignment(byte_of(element, 0)))
+        let end = std.num.min(r.at + size, r.data.len())
+        if element == "y" {
+            let bytes: Vec<u8> = []
+            for i in r.at..end {
+                bytes.push(r.data[i])
+            }
+            r.at = end
+            return .Blob(bytes)
+        }
+        let items: Vec<Val> = []
+        while r.at < end {
+            items.push(r.value(element, depth + 1))
+        }
+        return .List(items)
+    }
+    if c == '(' || c == '{' {
+        let items: Vec<Val> = []
+        let i: u64 = 1
+        while i + 1 < sig.len() {
+            let end = type_end(sig, i)
+            let member: str = sig[i..end]
+            items.push(r.value(member, depth + 1))
+            i = end
+        }
+        return .List(items)
+    }
+    let size: u64 = if c == 'y' { 1 } else if c == 'n' || c == 'q' { 2 } else if c == 'x' || c == 't' || c == 'd' { 8 } else { 4 }
+    .Num(r.number(size))
+}
+
+pub fn Val.text(v: Val) -> str {
+    match v {
+        .Text(s) => s.clone(),
+        .Variant(_, held) => if held.len() == 1 { held[0].text() } else { "" },
+        _ => "",
+    }
+}
+
+pub fn Val.number(v: Val) -> u64 {
+    match v {
+        .Num(n) => n,
+        .Variant(_, held) => if held.len() == 1 { held[0].number() } else { 0 },
+        _ => 0,
+    }
+}
+
+/// Takes the next complete message out of `rx`, or `.None` if more bytes are needed. A stream
+/// that cannot be read, such as a big-endian message, is dropped.
+pub fn next_bus_msg(mut rx: std.bytes.Bytes) -> Option<BusMsg> {
+    if rx.len() < 16 { return .None }
+    let head: Vec<u8> = []
+    for i in 0..16u64 {
+        head.push(rx.view_of()[i])
+    }
+    if head[0] != 'l' {
+        rx.consume(rx.len())
+        return .None
+    }
+    let fixed = Reader { data: head }
+    fixed.at = 4
+    let body_len = fixed.number(4)
+    let serial = fixed.number(4).to_u32()
+    let fields_len = fixed.number(4)
+    let body_at = (16 + fields_len + 7) / 8 * 8
+    let total = body_at + body_len
+    if total > 0x4000000 {
+        rx.consume(rx.len())
+        return .None
+    }
+    if rx.len() < total { return .None }
+    let data: Vec<u8> = []
+    for i in 0..total {
+        data.push(rx.view_of()[i])
+    }
+    let m = BusMsg { kind: data[1], serial, body: [] }
+    rx.consume(total)
+    let r = Reader { data }
+    r.at = 12
+    if r.value("a(yv)", 0) is .List(fields) {
+        for field in fields {
+            if field is .List(pair) {
+                if pair.len() != 2 { continue }
+                let code = pair[0].number()
+                if code == 1 { m.path = pair[1].text() }
+                if code == 2 { m.interface = pair[1].text() }
+                if code == 3 { m.member = pair[1].text() }
+                if code == 4 { m.error = pair[1].text() }
+                if code == 5 { m.reply_serial = pair[1].number().to_u32() }
+                if code == 6 { m.destination = pair[1].text() }
+                if code == 7 { m.sender = pair[1].text() }
+                if code == 8 { m.signature = pair[1].text() }
+            }
+        }
+    }
+    r.at = body_at
+    let at: u64 = 0
+    while at < m.signature.len() {
+        let end = type_end(m.signature, at)
+        let one: str = m.signature[at..end]
+        m.body.push(r.value(one, 0))
+        at = end
+    }
+    .Some(m)
+}

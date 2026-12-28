@@ -1,0 +1,259 @@
+/// The system tray: the `StatusNotifierWatcher` that applications register their icons with,
+/// and the menus they describe over `com.canonical.dbusmenu`. No I/O.
+namespace phlegethon
+
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const WATCHER_PATH: str = "/StatusNotifierWatcher"
+const ITEM: str = "org.kde.StatusNotifierItem"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+pub const BUS: str = "org.freedesktop.DBus"
+
+pub struct TrayItem {
+    /// The bus name of the application, and the object describing its icon.
+    service: str
+    path: str
+    /// The menu object, or empty.
+    menu: str = ""
+    icon: str = ""
+    theme_path: str = ""
+    /// Premultiplied ARGB pixels in memory order, for applications that send an image.
+    pixels: Vec<u8>
+    width: u32 = 0
+    height: u32 = 0
+    /// A left click should open the menu.
+    is_menu: bool = false
+    /// The application asks for its icon to be left out.
+    passive: bool = false
+    /// Changes whenever the image does.
+    version: u32 = 0
+}
+
+pub struct Tray {
+    items: Vec<TrayItem>
+    serial: u32 = 0
+    /// Calls for an item's properties, as `(serial, service, path)`.
+    asked: Vec<(u32, str, str)>
+    /// Set when the items differ from what was last written out.
+    changed: bool = true
+}
+
+pub fn Tray.new() -> Tray { Tray { items: [], asked: [] } }
+
+fn Tray.send(mut t: Tray, move m: BusMsg, mut out: std.bytes.Bytes) -> u32 {
+    t.serial += 1
+    m.serial = t.serial
+    let bytes = m.bytes()
+    for i in 0..bytes.len() {
+        out.push_byte(bytes.view_of()[i])
+    }
+    t.serial
+}
+
+fn method(destination: str, path: str, interface: str, member: str, signature: str, move body: Vec<Val>) -> BusMsg {
+    BusMsg { kind: CALL, destination: destination.clone(), path: path.clone(), interface: interface.clone(), member: member.clone(), signature: signature.clone(), body }
+}
+
+/// Claims the watcher's name and asks to hear when applications leave.
+pub fn Tray.start(mut t: Tray, mut out: std.bytes.Bytes) {
+    let _ = t.send(method(BUS, "/org/freedesktop/DBus", BUS, "Hello", "", []), mut out)
+    // 4: fail rather than queue behind another tray.
+    let _ = t.send(method(BUS, "/org/freedesktop/DBus", BUS, "RequestName", "su", [.Text(WATCHER), .Num(4)]), mut out)
+    t.add_match("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'", mut out)
+    t.announce("StatusNotifierHostRegistered", "", [], mut out)
+}
+
+fn Tray.add_match(mut t: Tray, rule: str, mut out: std.bytes.Bytes) {
+    let _ = t.send(method(BUS, "/org/freedesktop/DBus", BUS, "AddMatch", "s", [.Text(rule.clone())]), mut out)
+}
+
+fn Tray.announce(mut t: Tray, member: str, signature: str, move body: Vec<Val>, mut out: std.bytes.Bytes) {
+    let m = BusMsg { kind: SIGNAL, path: WATCHER_PATH, interface: WATCHER, member: member.clone(), signature: signature.clone(), body }
+    let _ = t.send(m, mut out)
+}
+
+fn Tray.ask(mut t: Tray, service: str, path: str, mut out: std.bytes.Bytes) {
+    let serial = t.send(method(service, path, PROPERTIES, "GetAll", "s", [.Text(ITEM)]), mut out)
+    t.asked.push((serial, service.clone(), path.clone()))
+}
+
+fn Tray.index(t: Tray, service: str, path: str) -> Option<u64> {
+    for i in 0..t.items.len() {
+        if t.items[i].service == service && t.items[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+fn Tray.drop_item(mut t: Tray, i: u64, mut out: std.bytes.Bytes) {
+    let name = "${t.items[i].service}${t.items[i].path}"
+    let service = t.items[i].service.clone()
+    let path = t.items[i].path.clone()
+    t.items.retain { x => x.service != service || x.path != path }
+    t.changed = true
+    t.announce("StatusNotifierItemUnregistered", "s", [.Text(name)], mut out)
+}
+
+fn Tray.registered_names(t: Tray) -> Val {
+    let names: Vec<Val> = []
+    for item in t.items {
+        names.push(.Text("${item.service}${item.path}"))
+    }
+    .List(names)
+}
+
+fn Tray.property(t: Tray, name: str) -> Option<(str, Val)> {
+    match name {
+        "RegisteredStatusNotifierItems" => .Some(("as", t.registered_names())),
+        "IsStatusNotifierHostRegistered" => .Some(("b", .Num(1))),
+        "ProtocolVersion" => .Some(("i", .Num(0))),
+        _ => .None,
+    }
+}
+
+fn Tray.reply(mut t: Tray, to: BusMsg, signature: str, move body: Vec<Val>, mut out: std.bytes.Bytes) {
+    let m = BusMsg { kind: RETURN, destination: to.sender.clone(), reply_serial: to.serial, signature: signature.clone(), body }
+    let _ = t.send(m, mut out)
+}
+
+fn Tray.refuse(mut t: Tray, to: BusMsg, mut out: std.bytes.Bytes) {
+    let m = BusMsg { kind: ERROR, destination: to.sender.clone(), reply_serial: to.serial, error: "org.freedesktop.DBus.Error.UnknownMethod", body: [] }
+    let _ = t.send(m, mut out)
+}
+
+fn Tray.called(mut t: Tray, m: BusMsg, mut out: std.bytes.Bytes) {
+    let first = if m.body.is_empty() { "" } else { m.body[0].text() }
+    let second = if m.body.len() < 2 { "" } else { m.body[1].text() }
+    if m.member == "RegisterStatusNotifierItem" {
+        // Given a path, or a bus name that owns the usual one. The sender is who to talk to.
+        let path = if first.starts_with("/") { first.clone() } else { "/StatusNotifierItem" }
+        let service = m.sender.clone()
+        t.reply(m, "", [], mut out)
+        if t.index(service, path).is_none() {
+            t.items.push(TrayItem { service: service.clone(), path: path.clone(), pixels: [] })
+            t.add_match("type='signal',sender='$service',interface='$ITEM'", mut out)
+            t.announce("StatusNotifierItemRegistered", "s", [.Text("$service$path")], mut out)
+        }
+        t.ask(service, path, mut out)
+    } else if m.member == "RegisterStatusNotifierHost" {
+        t.reply(m, "", [], mut out)
+    } else if m.member == "Get" && t.property(second) is .Some((sig, value)) {
+        t.reply(m, "v", [.Variant(sig.clone(), [value.clone()])], mut out)
+    } else if m.member == "GetAll" {
+        let all: Vec<Val> = []
+        for name in ["RegisteredStatusNotifierItems", "IsStatusNotifierHostRegistered", "ProtocolVersion"] {
+            if t.property(name) is .Some((sig, value)) { all.push(.List([.Text(name.clone()), .Variant(sig.clone(), [value.clone()])])) }
+        }
+        t.reply(m, "a{sv}", [.List(all)], mut out)
+    } else if m.member == "Ping" {
+        t.reply(m, "", [], mut out)
+    } else {
+        t.refuse(m, mut out)
+    }
+}
+
+/// Network-order ARGB pixels as premultiplied pixels in the order cairo keeps them.
+pub fn premultiply(argb: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 3 < argb.len() {
+        let a = argb[i].to_u32()
+        for channel in [3u64, 2, 1] {
+            out.push((argb[i + channel].to_u32() * a / 255).to_u8())
+        }
+        out.push(argb[i])
+        i += 4
+    }
+    out
+}
+
+/// The image nearest to, and preferably at least, the size the bar draws.
+fn best_pixmap(images: Val, mut item: TrayItem) {
+    item.pixels = []
+    item.width = 0
+    item.height = 0
+    let .List(list) = images else { return }
+    let best_cost: u64 = 0
+    for image in list {
+        let .List(parts) = image else { continue }
+        if parts.len() != 3 { continue }
+        let w = parts[0].number()
+        let h = parts[1].number()
+        if parts[2] is .Blob(data) {
+            if w == 0 || h == 0 || w > 256 || h > 256 || data.len() != w * h * 4 { continue }
+            // Too small is worse than too large.
+            let cost = if w >= 22 { w - 21 } else { (22 - w) * 100 }
+            if best_cost == 0 || cost < best_cost {
+                best_cost = cost
+                item.pixels = premultiply(data)
+                item.width = w.to_u32()
+                item.height = h.to_u32()
+            }
+        }
+    }
+}
+
+fn Tray.apply(mut t: Tray, i: u64, properties: Val) {
+    let .List(entries) = properties else { return }
+    let item = t.items[i].clone()
+    item.icon = ""
+    item.passive = false
+    let attention = false
+    let urgent = ""
+    for entry in entries {
+        let .List(pair) = entry else { continue }
+        if pair.len() != 2 { continue }
+        let key = pair[0].text()
+        match key {
+            "IconName" => item.icon = pair[1].text(),
+            "IconThemePath" => item.theme_path = pair[1].text(),
+            "IconPixmap" => best_pixmap(pair[1], mut item),
+            "Menu" => item.menu = pair[1].text(),
+            "ItemIsMenu" => item.is_menu = pair[1].number() == 1,
+            "Status" => {
+                let status = pair[1].text()
+                item.passive = status == "Passive"
+                attention = status == "NeedsAttention"
+            }
+            "AttentionIconName" => urgent = pair[1].text(),
+            _ => {}
+        }
+    }
+    if attention && !urgent.is_empty() { item.icon = urgent }
+    item.version += 1
+    t.items[i] = item
+    t.changed = true
+}
+
+pub fn Tray.handle(mut t: Tray, m: BusMsg, mut out: std.bytes.Bytes) {
+    if m.kind == CALL {
+        t.called(m, mut out)
+    } else if m.kind == RETURN || m.kind == ERROR {
+        let service = ""
+        let path = ""
+        for (serial, s, p) in t.asked {
+            if serial == m.reply_serial {
+                service = s.clone()
+                path = p.clone()
+            }
+        }
+        if service.is_empty() { return }
+        let answered = m.reply_serial
+        t.asked.retain { x => x.0 != answered }
+        let .Some(i) = t.index(service, path) else { return }
+        if m.kind == ERROR {
+            t.drop_item(i, mut out)
+        } else if !m.body.is_empty() {
+            t.apply(i, m.body[0])
+        }
+    } else if m.kind == SIGNAL && m.member == "NameOwnerChanged" && m.body.len() == 3 {
+        if !m.body[2].text().is_empty() { return }
+        let gone = m.body[0].text()
+        let i: u64 = 0
+        while i < t.items.len() {
+            if t.items[i].service == gone { t.drop_item(i, mut out) } else { i += 1 }
+        }
+    } else if m.kind == SIGNAL && m.interface == ITEM {
+        for item in t.items.clone() {
+            if item.service == m.sender { t.ask(item.service, item.path, mut out) }
+        }
+    }
+}

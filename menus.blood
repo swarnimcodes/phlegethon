@@ -1,0 +1,197 @@
+/// The Wi-Fi and Bluetooth dropdowns: rows built from what `nmcli` and `bluetoothctl` print.
+/// No I/O.
+namespace phlegethon
+
+/// Something to run while the panel stays open.
+pub struct Job {
+    program: str
+    args: Vec<str>
+    /// Written to the program's input, so that a password never shows in the process list.
+    input: str = ""
+    /// Shown while it runs.
+    busy: str
+    /// Whether to show the list again afterwards, and not close.
+    stay: bool = false
+    /// Run if the job fails, to undo what it left behind.
+    undo: Vec<str>
+}
+
+fn job(program: str, move args: Vec<str>, busy: str) -> Job {
+    Job { program: program.clone(), args, busy: busy.clone(), undo: [] }
+}
+
+/// Splits a line of `nmcli -t`, in which `:` separates fields and `\` escapes it.
+pub fn split_terse(line: str) -> Vec<str> {
+    let fields: Vec<str> = []
+    let marked = line.replace("\\\\", "\x02").replace("\\:", "\x01")
+    for part in marked.split(":") {
+        fields.push(part.replace("\x01", ":").replace("\x02", "\\"))
+    }
+    fields
+}
+
+struct Network {
+    ssid: str
+    signal: i32
+    security: str
+    active: bool
+    saved: bool
+}
+
+fn signal_bars(signal: i32) -> i32 {
+    if signal < 40 { 1 } else if signal < 70 { 2 } else { 3 }
+}
+
+fn wifi_row(n: Network) -> Row {
+    let name = n.ssid.clone()
+    let secured = !n.security.is_empty() && n.security != "--"
+    let enterprise = n.security.contains("802.1X")
+    let (detail, act): (str, Act) = if n.active {
+        ("Connected", .Do(job("nmcli", ["connection", "down", "id", name.clone()], "Disconnecting…")))
+    } else if n.saved {
+        ("Saved", .Do(job("nmcli", ["connection", "up", "id", name.clone()], "Connecting…")))
+    } else if enterprise {
+        ("Set up", .Run("setsid nm-connection-editor"))
+    } else if secured {
+        ("Password", .Ask(name.clone()))
+    } else {
+        ("Open", .Do(job("nmcli", ["device", "wifi", "connect", name.clone()], "Connecting…")))
+    }
+    let colour: u32 = if n.active { 1 } else { 0 }
+    Row { title: name, detail, icon: "", glyph: .Some(.Wifi), level: signal_bars(n.signal), marked: colour == 1, act }
+}
+
+/// `list` is `nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID device wifi list` and `saved` is
+/// `nmcli -t -f NAME,TYPE connection show`. The network in use comes first, then saved ones,
+/// then the rest, each by strength.
+pub fn wifi_rows(on: bool, list: str, saved: str) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if !on {
+        rows.push(action_row("Turn Wi-Fi on", job("nmcli", ["radio", "wifi", "on"], "Turning Wi-Fi on…").staying()))
+        return rows
+    }
+    let known: Vec<str> = []
+    for line in saved.split("\n") {
+        let f = split_terse(line)
+        if f.len() >= 2 && f[1] == "802-11-wireless" { known.push(f[0].clone()) }
+    }
+    let networks: Vec<Network> = []
+    let ranks: Vec<i32> = []
+    for line in list.split("\n") {
+        let f = split_terse(line)
+        if f.len() < 4 || f[3].is_empty() { continue }
+        let signal = (std.num.parse_u64(f[1]) ?? 0).to_u32().to_i32()
+        let n = Network { ssid: f[3].clone(), signal, security: f[2].clone(), active: f[0] == "*", saved: known.contains(f[3]) }
+        let rank = if n.active { 2000 } else if n.saved { 1000 } else { 0 } + signal
+        // One name can be broadcast by several access points: keep the best of them.
+        let seen = false
+        for i in 0..networks.len() {
+            if networks[i].ssid == n.ssid { seen = true }
+        }
+        if seen {
+            for i in 0..networks.len() {
+                if networks[i].ssid == n.ssid && rank > ranks[i] {
+                    ranks[i] = rank
+                    networks[i].signal = n.signal
+                    networks[i].active = n.active
+                }
+            }
+            continue
+        }
+        networks.push(n)
+        ranks.push(rank)
+    }
+    let taken: Vec<bool> = []
+    for _ in 0..networks.len() {
+        taken.push(false)
+    }
+    for _ in 0..networks.len() {
+        let best: u64 = 0
+        let found = false
+        for i in 0..networks.len() {
+            if !taken[i] && (!found || ranks[i] > ranks[best]) {
+                best = i
+                found = true
+            }
+        }
+        taken[best] = true
+        rows.push(wifi_row(Network { ssid: networks[best].ssid.clone(), security: networks[best].security.clone(), ..networks[best] }))
+    }
+    rows.push(action_row("Scan again", job("nmcli", ["device", "wifi", "rescan"], "Scanning…").staying()))
+    rows.push(action_row("Turn Wi-Fi off", job("nmcli", ["radio", "wifi", "off"], "Turning Wi-Fi off…")))
+    rows
+}
+
+/// Connects to a network not seen before. A failed attempt is forgotten, or it would be taken
+/// for a saved one next time and never ask again.
+pub fn join_job(ssid: str, password: str) -> Job {
+    let j = job("nmcli", ["--ask", "device", "wifi", "connect", ssid.clone()], "Connecting…")
+    j.input = "$password\n"
+    j.undo = ["connection", "delete", "id", ssid.clone()]
+    j
+}
+
+fn Job.staying(move j: Job) -> Job {
+    j.stay = true
+    j
+}
+
+fn action_row(title: str, move todo: Job) -> Row {
+    Row { title: title.clone(), detail: "", icon: "", act: .Do(todo) }
+}
+
+/// The address and name in a `Device AA:BB:CC:DD:EE:FF Name` line.
+fn parse_device(line: str) -> Option<(str, str)> {
+    if !line.starts_with("Device ") || line.len() < 24 { return .None }
+    let address: str = line[7..24]
+    for i in 0..address.len() {
+        let c = address.byte(i)
+        let (colon, zero, nine, a, f): (u8, u8, u8, u8, u8) = (':', '0', '9', 'A', 'F')
+        let fits = if i % 3 == 2 { c == colon } else { (c >= zero && c <= nine) || (c >= a && c <= f) }
+        if !fits { return .None }
+    }
+    let name: str = line[24..]
+    .Some((address.clone(), name.trim().clone()))
+}
+
+fn bluetooth_row(title: str, detail: str, marked: bool, move todo: Job) -> Row {
+    Row { title: title.clone(), detail: detail.clone(), icon: "", glyph: .Some(.Bluetooth), marked, act: .Do(todo) }
+}
+
+/// `paired`, `connected` and `found` are `bluetoothctl devices` with the filters `Paired`,
+/// `Connected` and none.
+pub fn bluetooth_rows(on: bool, paired: str, connected: str, found: str) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    if !on {
+        rows.push(action_row("Turn Bluetooth on", job("bluetoothctl", ["power", "on"], "Turning Bluetooth on…").staying()))
+        return rows
+    }
+    let live: Vec<str> = []
+    for line in connected.split("\n") {
+        if parse_device(line) is .Some((address, _)) { live.push(address.clone()) }
+    }
+    let mine: Vec<str> = []
+    for wanted in [true, false] {
+        for line in paired.split("\n") {
+            let .Some((address, name)) = parse_device(line) else { continue }
+            if live.contains(address) != wanted { continue }
+            mine.push(address.clone())
+            rows.push(if wanted {
+                bluetooth_row(name, "Connected", true, job("bluetoothctl", ["disconnect", address.clone()], "Disconnecting…"))
+            } else {
+                bluetooth_row(name, "Paired", false, job("bluetoothctl", ["connect", address.clone()], "Connecting…"))
+            })
+        }
+    }
+    for line in found.split("\n") {
+        let .Some((address, name)) = parse_device(line) else { continue }
+        // Devices that have not said their name are listed by address with dashes.
+        if mine.contains(address) || name.is_empty() || name == address.replace(":", "-") { continue }
+        // Pairing without a code, which suits headphones and mice.
+        let script = "bluetoothctl --timeout 25 --agent NoInputNoOutput pair \"$$1\" && bluetoothctl trust \"$$1\" && bluetoothctl connect \"$$1\""
+        rows.push(bluetooth_row(name, "New", false, job("sh", ["-c", script, "sh", address.clone()], "Pairing…")))
+    }
+    rows.push(action_row("Scan for new devices", job("bluetoothctl", ["--timeout", "8", "scan", "on"], "Scanning…").staying()))
+    rows.push(action_row("Turn Bluetooth off", job("bluetoothctl", ["power", "off"], "Turning Bluetooth off…")))
+    rows
+}

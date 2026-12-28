@@ -1,0 +1,89 @@
+namespace phlegethon
+
+fn wire(move m: BusMsg) -> BusMsg {
+    let bytes = m.bytes()
+    let got = next_bus_msg(mut bytes)
+    if got is .Some(x) { x.clone() } else { BusMsg { kind: 0, body: [] } }
+}
+
+/// The messages `Tray` wrote to `out`.
+fn sent(mut out: std.bytes.Bytes) -> Vec<str> {
+    let seen: Vec<str> = []
+    while next_bus_msg(mut out) is .Some(m) {
+        seen.push("${m.kind}:${m.member}")
+    }
+    seen
+}
+
+fn call(member: str, signature: str, move body: Vec<Val>) -> BusMsg {
+    wire(BusMsg { kind: CALL, serial: 7, sender: ":1.5", member: member.clone(), signature: signature.clone(), body })
+}
+
+fn text_prop(name: str, value: str) -> Val {
+    .List([.Text(name.clone()), .Variant("s", [.Text(value.clone())])])
+}
+
+test "messages survive the round trip" {
+    let props: Val = .List([text_prop("IconName", "nm-signal"), .List([.Text("ItemIsMenu"), .Variant("b", [.Num(1)])])])
+    let m = wire(BusMsg { kind: RETURN, serial: 3, reply_serial: 2, destination: ":1.9", signature: "a{sv}", body: [props] })
+    assert m.kind == RETURN && m.reply_serial == 2 && m.destination == ":1.9" && m.signature == "a{sv}"
+    assert m.body.len() == 1
+    let .List(entries) = m.body[0] else {
+        assert false
+        return
+    }
+    assert entries.len() == 2
+}
+
+test "a partial message waits for the rest" {
+    let whole = BusMsg { kind: SIGNAL, serial: 1, member: "NewIcon", body: [] }.bytes()
+    let rx = std.bytes.Bytes.new()
+    for i in 0..whole.len() - 1 {
+        rx.push_byte(whole.view_of()[i])
+    }
+    assert next_bus_msg(mut rx).is_none()
+    rx.push_byte(whole.view_of()[whole.len() - 1])
+    assert next_bus_msg(mut rx).is_some()
+}
+
+test "an item registers, describes itself and leaves" {
+    let t = Tray.new()
+    let out = std.bytes.Bytes.new()
+    t.handle(call("RegisterStatusNotifierItem", "s", [.Text("/org/ayatana/Item")]), mut out)
+    assert t.items.len() == 1 && t.items[0].service == ":1.5" && t.items[0].path == "/org/ayatana/Item"
+    assert sent(mut out) == ["2:", "1:AddMatch", "4:StatusNotifierItemRegistered", "1:GetAll"]
+    let props: Val = .List([text_prop("IconName", "nm-signal"), text_prop("Status", "Active"), .List([.Text("Menu"), .Variant("o", [.Text("/menu")])])])
+    let asked = t.asked[0].0
+    t.handle(wire(BusMsg { kind: RETURN, serial: 9, reply_serial: asked, signature: "a{sv}", body: [props] }), mut out)
+    assert t.items[0].icon == "nm-signal" && t.items[0].menu == "/menu"
+    let gone = wire(BusMsg { kind: SIGNAL, serial: 10, member: "NameOwnerChanged", signature: "sss", body: [.Text(":1.5"), .Text(":1.5"), .Text("")] })
+    t.handle(gone, mut out)
+    assert t.items.is_empty()
+}
+
+test "image icons are premultiplied into memory order" {
+    assert premultiply([255, 10, 20, 30, 0, 200, 200, 200]) == [30, 20, 10, 255, 0, 0, 0, 0]
+}
+
+test "the icon list round trips" {
+    let icon = TrayIcon { service: ":1.5", path: "/x", menu: "/m", icon: "nm", is_menu: true, version: 3 }
+    let read = parse_tray(tray_line(icon))
+    assert read.len() == 1 && read[0] == icon
+}
+
+fn node(id: u64, move properties: Val, move below: Vec<Val>) -> Val {
+    .List([.Num(id), properties, .List(below)])
+}
+
+fn labelled(label: str) -> Val {
+    .List([text_prop("label", label)])
+}
+
+test "menus leave out what cannot be chosen and flatten submenus" {
+    let disabled: Val = .List([text_prop("label", "Nope"), .List([.Text("enabled"), .Variant("b", [.Num(0)])])])
+    let sub = node(3, labelled("_More"), [node(4, labelled("Deep"), [])])
+    let root = node(0, .List([]), [node(1, labelled("_Open"), []), node(2, disabled, []), sub])
+    let rows: Vec<Row> = []
+    menu_entries(root, "", "phlegethon", ":1.5", "/menu", mut rows, 0)
+    assert rows.len() == 2 && rows[0].title == "Open" && rows[1].title == "More › Deep"
+}

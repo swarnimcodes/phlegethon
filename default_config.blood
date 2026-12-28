@@ -21,6 +21,10 @@ bar true
 # The bar's own spacing and corner rounding; 0 makes it flush or square.
 bar_gap 6
 bar_radius 8
+# Clicking a status icon on the bar runs a command.
+bar_click wifi phlegethon --menu wifi
+bar_click bluetooth phlegethon --menu bluetooth
+bar_click volume pavucontrol
 # startup waybar
 # Float windows whose app id contains this. Password prompts (polkit) always do.
 # float pavucontrol
@@ -38,6 +42,11 @@ bind super, d, spawn, phlegethon --launcher
 bind super+shift, d, spawn, fuzzel
 bind super, q, close
 bind super+shift, e, exit
+
+# Screenshots are saved to ~/Pictures/Screenshots and copied. Shift picks a region.
+bind none, Print, spawn, mkdir -p ~/Pictures/Screenshots && f=~/Pictures/Screenshots/$(date +%F_%H-%M-%S).png && grim "$f" && wl-copy < "$f"
+bind shift, Print, spawn, mkdir -p ~/Pictures/Screenshots && f=~/Pictures/Screenshots/$(date +%F_%H-%M-%S).png && g=$(slurp) && grim -g "$g" "$f" && wl-copy < "$f"
+bind super+shift, s, spawn, mkdir -p ~/Pictures/Screenshots && f=~/Pictures/Screenshots/$(date +%F_%H-%M-%S).png && g=$(slurp) && grim -g "$g" "$f" && wl-copy < "$f"
 
 # Volume and brightness keys, with a popup showing the level.
 bind none, XF86AudioRaiseVolume, volume, up

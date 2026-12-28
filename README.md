@@ -98,6 +98,8 @@ Default keys (the config file is the full list):
 | Super+Shift+Return | promote to master |
 | Super+F / Super+V | fullscreen / float |
 | Super+Space, or Super+T B M S | cycle layout, or pick one |
+| Print | screenshot, saved and copied |
+| Shift+Print, Super+Shift+S | screenshot of a region |
 | Super+, / Super+. | shrink / grow the split |
 | Super+- / Super+= | narrower / wider window gaps |
 | Super+Shift+= | configured window gaps again |
@@ -130,6 +132,10 @@ second.
 | `emit.blood` | manage and render sequences |
 | `monitors.blood` | monitor names, modes and workspace assignment |
 | `osd.blood` | the volume and brightness popup |
+| `dbus.blood`, `tray.blood`, `traymenu.blood`, `tray_main.blood` | the system tray and application menus |
+| `menus.blood` | the Wi-Fi and Bluetooth dropdowns |
+| `pointer.blood` | hovering and scrolling over the bar |
+| `status.blood` | what the bar shows on the right |
 | `calc.blood` | the launcher's calculator |
 | `commands.blood` | the launcher's `!` searches and `/` actions |
 | `input.blood` | touchpad settings |

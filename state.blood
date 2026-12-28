@@ -121,9 +121,23 @@ pub struct Wm {
     shm: u32 = 0
     bars: Vec<Bar>
     shm_jobs: Vec<ShmJob>
-    status: str = ""
+    status: Status
+    /// The plain Wayland seat and pointer, for hovering and scrolling over the bar, and the
+    /// cursor shape globals. Zero where unavailable.
+    wl_seat: u32 = 0
+    pointer: u32 = 0
+    cursor_shapes: u32 = 0
+    cursor: u32 = 0
+    enter_serial: u32 = 0
+    /// The surface under the pointer, and what on the bar it is over.
+    pointed: u32 = 0
+    hover: Hit
+    scrolled: i32 = 0
     /// What the gap keys have added to the configured window gap.
     gap_offset: i32 = 0
+    /// Startup commands not yet run. They wait for river's first sequence: before that it may not
+    /// have seen our layer shell binding, and it closes the wallpaper or bar a program opens.
+    startup: Vec<str>
     /// Level changes asked for by keys, and the popup showing the last one.
     levels: Vec<(Level, Change)>
     osd: Option<Osd>
@@ -168,6 +182,9 @@ pub fn Wm.open(move config: Config, manager: u32, xkb: u32, layer: u32, version:
         shm_jobs: [],
         output_names: Map.new(),
         devices: [],
+        startup: [],
+        status: Status { tray: [] },
+        hover: .Nothing,
         levels: [],
         osd: .None,
         resume: Session.none(),
@@ -464,6 +481,11 @@ fn Wm.manager_event(mut wm: Wm, m: Msg, mut out: std.bytes.Bytes) {
         }
         1 => wm.quit = true,
         2 => {
+            // River has now processed our bindings, so programs can safely open surfaces.
+            for cmd in wm.startup {
+                wm.spawns.push(cmd.clone())
+            }
+            wm.startup = []
             wm.settle()
             wm.follow_pointer()
             wm.resume_windows()
@@ -601,6 +623,14 @@ pub fn Wm.handle(mut wm: Wm, m: Msg, mut out: std.bytes.Bytes) {
     }
     if object == wm.manager {
         wm.manager_event(m, mut out)
+        return
+    }
+    if wm.wl_seat != 0 && object == wm.wl_seat {
+        if m.opcode == 0 { wm.seat_capabilities(m.uint(0), mut out) }
+        return
+    }
+    if wm.pointer != 0 && object == wm.pointer {
+        wm.pointer_event(m, mut out)
         return
     }
     if wm.libinput != 0 && object == wm.libinput {

@@ -1,0 +1,55 @@
+namespace phlegethon
+
+const WL_SEAT: u32 = 50
+
+fn hovering(mut out: std.bytes.Bytes) -> Wm fails { BadLine } {
+    let wm = with_bar(mut out)?
+    wm.set_status(Status { wifi: 3, volume: 40, tray: [] }, mut out)
+    wm.handle(event(MANAGER, 2, []), mut out)
+    wm.wl_seat = WL_SEAT
+    wm.handle(event(WL_SEAT, 0, [3]), mut out)
+    wm
+}
+
+fn enter(mut wm: Wm, x: i32, mut out: std.bytes.Bytes) {
+    wm.handle(event(wm.pointer, 0, [1, wm.bars[0].surface, (x * 256).to_u32(), 0]), mut out)
+}
+
+test "pointing at the bar finds what would be clicked" {
+    let out = std.bytes.Bytes.new()
+    let wm = hovering(mut out)?
+    enter(mut wm, 10, mut out)
+    assert wm.hover == Hit.Cell(0)
+    let right = modules_width(module_slots(wm.status))
+    enter(mut wm, 1000 - right + 50, mut out)
+    assert wm.hover == Hit.Status(.Volume)
+    wm.handle(event(wm.pointer, 1, [1, wm.bars[0].surface]), mut out)
+    assert wm.hover == Hit.Nothing
+}
+
+test "scrolling over the volume changes it a notch at a time" {
+    let out = std.bytes.Bytes.new()
+    let wm = hovering(mut out)?
+    let right = modules_width(module_slots(wm.status))
+    enter(mut wm, 1000 - right + 50, mut out)
+    let up: i32 = -5 * 256
+    wm.handle(event(wm.pointer, 4, [0, 0, up.to_u32()]), mut out)
+    assert wm.levels.is_empty()
+    wm.handle(event(wm.pointer, 4, [0, 0, up.to_u32()]), mut out)
+    assert wm.levels.len() == 1
+}
+
+test "tray icons answer to the button used" {
+    let out = std.bytes.Bytes.new()
+    let wm = hovering(mut out)?
+    let icon = TrayIcon { service: ":1.5", path: "/item", menu: "/menu" }
+    wm.set_status(Status { volume: 40, tray: [icon] }, mut out)
+    wm.handle(event(MANAGER, 2, []), mut out)
+    let right = modules_width(module_slots(wm.status))
+    enter(mut wm, 1000 - right + 12, mut out)
+    assert wm.hover == Hit.Status(.Tray(0))
+    for button in [272u32, 273] {
+        wm.handle(event(wm.pointer, 3, [1, 0, button, 1]), mut out)
+    }
+    assert wm.spawns == ["phlegethon --tray-activate ':1.5' '/item' Activate '/menu'", "phlegethon --menu tray ':1.5' '/menu'"]
+}

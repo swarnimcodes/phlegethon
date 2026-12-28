@@ -1,0 +1,84 @@
+/// What passes from the tray helper to the bar, and the rows of an application's menu. No I/O.
+namespace phlegethon
+
+/// One icon as the bar knows it.
+@derive(Eq, Show)
+pub struct TrayIcon {
+    service: str
+    path: str
+    menu: str = ""
+    icon: str = ""
+    theme_path: str = ""
+    /// A file of premultiplied pixels, used when there is no icon name.
+    file: str = ""
+    width: u32 = 0
+    height: u32 = 0
+    is_menu: bool = false
+    version: u32 = 0
+}
+
+/// The file the helper keeps: one icon a line, fields separated by tabs.
+pub fn tray_line(i: TrayIcon) -> str {
+    "${i.service}\t${i.path}\t${i.menu}\t${i.icon}\t${i.theme_path}\t${i.file}\t${i.width}\t${i.height}\t${i.is_menu}\t${i.version}\n"
+}
+
+pub fn parse_tray(text: str) -> Vec<TrayIcon> {
+    let icons: Vec<TrayIcon> = []
+    for line in text.split("\n") {
+        let f = line.split("\t")
+        if f.len() != 10 { continue }
+        let width = (std.num.parse_u64(f[6]) ?? 0).to_u32()
+        let height = (std.num.parse_u64(f[7]) ?? 0).to_u32()
+        let version = (std.num.parse_u64(f[9]) ?? 0).to_u32()
+        icons.push(TrayIcon { service: f[0].clone(), path: f[1].clone(), menu: f[2].clone(), icon: f[3].clone(), theme_path: f[4].clone(), file: f[5].clone(), width, height, is_menu: f[8] == "true", version })
+    }
+    icons
+}
+
+fn property(properties: Val, name: str) -> Option<Val> {
+    let .List(entries) = properties else { return .None }
+    for entry in entries {
+        let .List(pair) = entry else { continue }
+        if pair.len() == 2 && pair[0].text() == name { return .Some(pair[1].clone()) }
+    }
+    .None
+}
+
+/// `_File` marks F as a keyboard shortcut; `__` is a real underscore.
+fn without_mnemonic(label: str) -> str {
+    label.replace("__", "\x01").replace("_", "").replace("\x01", "_")
+}
+
+/// Rows for a `GetLayout` node's children, submenus written as `Parent › Child`. `program`,
+/// `service` and `path` say how choosing one is reported back.
+pub fn menu_entries(node: Val, prefix: str, program: str, service: str, path: str, mut rows: Vec<Row>, depth: u32) {
+    let .List(parts) = node else { return }
+    if parts.len() != 3 || depth > 4 { return }
+    let .List(children) = parts[2] else { return }
+    for child in children {
+        let .List(c) = child else { continue }
+        if c.len() != 3 { continue }
+        let props = c[1].clone()
+        if property(props, "visible") is .Some(v) {
+            if v.number() == 0 { continue }
+        }
+        if property(props, "type") is .Some(kind) {
+            if kind.text() == "separator" { continue }
+        }
+        if property(props, "enabled") is .Some(v) {
+            if v.number() == 0 { continue }
+        }
+        let label = if property(props, "label") is .Some(v) { without_mnemonic(v.text()) } else { "" }
+        if label.is_empty() { continue }
+        let title = "$prefix$label"
+        let nested = if c[2] is .List(below) { !below.is_empty() } else { false }
+        if nested {
+            menu_entries(child, "$title › ", program, service, path, mut rows, depth + 1)
+            continue
+        }
+        let ticked = if property(props, "toggle-state") is .Some(v) { v.number() == 1 } else { false }
+        let id = "${c[0].number()}"
+        let todo = Job { program: program.clone(), args: ["--tray-event", service.clone(), path.clone(), id], busy: "Working…", undo: [] }
+        rows.push(Row { title, detail: if ticked { "✓" } else { "" }, icon: "", act: .Do(todo) })
+    }
+}

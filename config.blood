@@ -68,6 +68,8 @@ pub struct Config {
     /// The space around the bar and the rounding of its corners, apart from the window gaps.
     bar_gap: i32 = 6
     bar_radius: i32 = 8
+    /// The command run by clicking each status icon, as `(name, command)`.
+    clicks: Vec<(str, str)>
     border: i32 = 2
     /// Set only to differ from the theme.
     border_focused: Option<u32>
@@ -93,7 +95,7 @@ pub struct BadLine {
 }
 
 pub fn Config.empty() -> Config {
-    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"], natural_scroll: .None }
+    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"], natural_scroll: .None, clicks: [("wifi", "phlegethon --menu wifi"), ("bluetooth", "phlegethon --menu bluetooth"), ("volume", "pavucontrol")] }
 }
 
 pub fn Config.focused_border(c: Config) -> u32 {
@@ -350,6 +352,14 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
             c.binds.push(b)
         }
         "startup" => c.startup.push(value.clone()),
+        "bar_click" => {
+            let at = value.find(" ") ?? value.len()
+            let name: str = value[0..at]
+            let tail: str = value[at..]
+            if name != "wifi" && name != "bluetooth" && name != "volume" && name != "battery" { return false }
+            // A name alone means clicking it does nothing.
+            c.clicks.push((name.clone(), tail.trim().clone()))
+        }
         "bar_gap" => {
             let .Some(n) = parse_small(value, 200) else { return false }
             c.bar_gap = n

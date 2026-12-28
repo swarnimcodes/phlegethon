@@ -103,7 +103,7 @@ test "the bar keeps its own gap and corners whatever the windows use" {
     assert wm.bars[0].x == 4 && wm.bars[0].width == 992
     let radius = match wm.shm_jobs[wm.shm_jobs.len() - 1] {
         .Paint { ops, .. } => match ops[0] {
-            .Panel { radius, .. } => radius,
+            .Left { radius, .. } => radius,
             _ => -1,
         },
         _ => -1,

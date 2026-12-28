@@ -44,6 +44,14 @@ There are no generated bindings. Every request and event is a bare opcode number
 
 To check it visually, run `river -c <script that execs ./phlegethon>` inside a session, then `grim` with `WAYLAND_DISPLAY` set to the nested display. `WLR_WL_OUTPUTS=2` gives it two monitors, and `wlr-randr --output WL-2 --off` unplugs one.
 
+### Dropdowns and tray
+
+`phlegethon --menu wifi|bluetooth|tray` is the launcher with a fixed list (`menus.blood`, `traymenu.blood`). Work that should keep the panel open is a `Job`; secrets go in its `input`, never its arguments.
+
+`phlegethon --tray` is a separate process that owns `org.kde.StatusNotifierWatcher`, speaking D-Bus itself (`dbus.blood`, pure; `tray.blood`, the state machine). It writes the icons to `phlegethon-<display>.tray`, which the window manager reads. Test it in a nested river under `dbus-run-session`, and stop the processes it leaves behind.
+
+The window manager binds `wl_seat` only for hovering, scrolling and tray clicks on the bar (`pointer.blood`); other bar clicks come from river's `shell_surface_interaction`.
+
 ### Model
 
 - `wm.windows` order is the tiling order, so moving a window means reordering it (`Wm.swap`).

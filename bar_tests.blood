@@ -22,7 +22,7 @@ test "the bar takes its height from the windows" {
         .Create { size, .. } => size,
         _ => 0,
     }
-    assert size == 1000 * 24 * 4 * 2
+    assert size == 1000 * BAR_H.to_u32().to_u64() * 4 * 2
     let drawn = match wm.shm_jobs[1] {
         .Paint { width, .. } => width,
         _ => 0,
@@ -36,7 +36,7 @@ test "an unchanged bar is not redrawn" {
     wm.shm_jobs = []
     wm.handle(event(MANAGER, 2, []), mut out)
     assert wm.shm_jobs.is_empty()
-    wm.set_status("12:00", mut out)
+    wm.set_status(Status { clock: "12:00", tray: [] }, mut out)
     wm.handle(event(MANAGER, 2, []), mut out)
     assert wm.shm_jobs.len() == 1
 }

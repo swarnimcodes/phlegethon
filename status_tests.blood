@@ -1,0 +1,31 @@
+namespace phlegethon
+
+test "wireless quality becomes signal bars" {
+    let head = "Inter-| sta-|   Quality\n face | tus | link level noise\n"
+    assert parse_wireless("$head wlp2s0: 0000   63.  -47.  -256  0") == Option<i32>.Some(3)
+    assert parse_wireless("$head wlp2s0: 0000   20.  -80.  -256  0") == Option<i32>.Some(1)
+    assert parse_wireless(head).is_none()
+}
+
+test "only the parts the machine has take room" {
+    assert module_slots(Status { tray: [] }).is_empty()
+    let slots = module_slots(Status { volume: 50, battery: 80, tray: [] })
+    assert slots.len() == 2 && slots[0].x == MODULE_PAD
+    assert modules_width(slots) == 2 * MODULE_PAD + 140
+}
+
+test "clicking a status icon runs its command" {
+    let out = std.bytes.Bytes.new()
+    let wm = with_bar(mut out)?
+    wm.set_status(Status { wifi: 3, volume: 40, tray: [] }, mut out)
+    wm.handle(event(MANAGER, 2, []), mut out)
+    let right = modules_width(module_slots(wm.status))
+    // The first icon is Wi-Fi, the second volume.
+    for (offset, command) in [(10i32, "phlegethon --menu wifi"), (50, "pavucontrol")] {
+        wm.spawns = []
+        wm.handle(event(SEAT, 8, [(1000 - right + offset).to_u32(), 5]), mut out)
+        wm.handle(event(SEAT, 5, [wm.bars[0].shell]), mut out)
+        wm.handle(event(MANAGER, 2, []), mut out)
+        assert wm.spawns.len() == 1 && wm.spawns[0] == command
+    }
+}

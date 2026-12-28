@@ -1,0 +1,77 @@
+/// What the right and centre of the bar show, and where each part sits. No I/O.
+namespace phlegethon
+
+/// A negative number means the machine has no such thing, and its icon is left out.
+@derive(Eq, Show)
+pub struct Status {
+    clock: str = ""
+    /// Signal strength from 0, not connected, to 3.
+    wifi: i32 = -1
+    /// 0 off, 1 on, 2 connected to something.
+    bluetooth: i32 = -1
+    volume: i32 = -1
+    muted: bool = false
+    battery: i32 = -1
+    charging: bool = false
+    /// Icons applications have put in the tray.
+    tray: Vec<TrayIcon>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Module {
+    Wifi
+    Bluetooth
+    Volume
+    Battery
+    /// The tray icon at this position.
+    Tray(u64)
+}
+
+/// One icon on the right of the bar: its offset within that piece, and its width.
+@derive(Copy)
+pub struct Slot {
+    module: Module
+    x: i32
+    w: i32
+}
+
+/// Space inside the right piece, before the first icon and after the last.
+pub const MODULE_PAD: i32 = 6
+
+pub fn module_slots(s: Status) -> Vec<Slot> {
+    let slots: Vec<Slot> = []
+    let x = MODULE_PAD
+    for i in 0..s.tray.len() {
+        slots.push(Slot { module: .Tray(i), x, w: 26 })
+        x += 26
+    }
+    for (module, shown, w) in [(Module.Wifi, s.wifi >= 0, 30i32), (.Bluetooth, s.bluetooth >= 0, 26), (.Volume, s.volume >= 0, 70), (.Battery, s.battery >= 0, 70)] {
+        if !shown { continue }
+        slots.push(Slot { module, x, w })
+        x += w
+    }
+    slots
+}
+
+/// The width of the right piece, or zero when there is nothing to put in it.
+pub fn modules_width(slots: Vec<Slot>) -> i32 {
+    if slots.is_empty() { return 0 }
+    let last = slots[slots.len() - 1]
+    last.x + last.w + MODULE_PAD
+}
+
+/// Signal bars for the first interface in `/proc/net/wireless`, whose link quality runs to 70.
+pub fn parse_wireless(text: str) -> Option<i32> {
+    for line in text.split("\n") {
+        if !line.contains(":") { continue }
+        let words: Vec<str> = []
+        for w in line.split(" ") {
+            if !w.is_empty() { words.push(w.clone()) }
+        }
+        if words.len() < 3 { continue }
+        let quality = words[2].replace(".", "")
+        let .Some(q) = (try std.num.parse_u64(quality)).ok() else { continue }
+        return .Some(if q == 0 { 0 } else if q < 35 { 1 } else if q < 55 { 2 } else { 3 })
+    }
+    .None
+}

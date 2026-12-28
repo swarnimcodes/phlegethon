@@ -1,0 +1,55 @@
+namespace phlegethon
+
+fn labels(rows: Vec<Row>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows {
+        out.push("${r.title}|${r.detail}")
+    }
+    out
+}
+
+test "terse output keeps escaped colons" {
+    assert split_terse("*:70:WPA2:Cafe\\: upstairs") == ["*", "70", "WPA2", "Cafe: upstairs"]
+}
+
+test "networks are listed once, in use then saved then by strength" {
+    let list = " :90:WPA2:Stranger\n :30:--:Open\n*:50:WPA2:Home\n :60:WPA2:Home\n :40:WPA2:Office\n :99:WPA2:"
+    let rows = wifi_rows(true, list, "Office:802-11-wireless\nHome:802-11-wireless\nlo:loopback")
+    assert labels(rows) == ["Home|Connected", "Office|Saved", "Stranger|Password", "Open|Open", "Scan again|", "Turn Wi-Fi off|"]
+    assert labels(wifi_rows(false, list, "")) == ["Turn Wi-Fi on|"]
+}
+
+test "devices are listed connected first, then paired, then new" {
+    let a = "Device AA:BB:CC:DD:EE:01 Keyboard"
+    let b = "Device AA:BB:CC:DD:EE:02 Headphones"
+    let found = "$a\n$b\nDevice AA:BB:CC:DD:EE:03 Mouse\nDevice AA:BB:CC:DD:EE:04 AA-BB-CC-DD-EE-04\nDevice junk; reboot"
+    let rows = bluetooth_rows(true, "$a\n$b", b, found)
+    assert labels(rows) == ["Headphones|Connected", "Keyboard|Paired", "Mouse|New", "Scan for new devices|", "Turn Bluetooth off|"]
+}
+
+test "a password goes to the input, never the arguments" {
+    let j = join_job("Cafe", "s3cret")
+    assert j.input == "s3cret\n"
+    assert !j.args.contains("s3cret")
+}
+
+test "a dropdown filters, asks for a password and hides it" {
+    let l = Launcher.menu("Wi-Fi", wifi_rows(true, " :90:WPA2:Stranger\n :80:WPA2:Other", ""))
+    assert l.rows.len() == 4
+    l.key(0, "stra", false)
+    assert l.rows.len() == 1
+    l.choose()
+    assert l.secret == "Stranger" && l.query == "" && !l.done
+    l.key(0, "hunter2", false)
+    assert l.typed() == "•••••••"
+    l.choose()
+    let input = if l.chosen is .Some(.Do(job)) { job.input.clone() } else { "" }
+    assert input == "hunter2\n"
+    l.key(0xff1b, "", false)
+    assert l.done
+}
+
+test "the connected network is not preselected" {
+    let l = Launcher.menu("Wi-Fi", wifi_rows(true, "*:90:WPA2:Home\n :40:WPA2:Other", ""))
+    assert l.selected == 1
+}
