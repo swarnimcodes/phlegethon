@@ -71,7 +71,9 @@ so and gives its name.
 Colors and fonts live in one place, `~/.config/phlegethon/theme`, and are used by the borders and the
 bar. Super+Shift+R reloads it along with the config.
 
-`theme tokyonight`, `theme kanagawa` or `theme phlegethon` picks a whole palette.
+`theme <name>` picks a whole palette: `phlegethon`, `tokyonight`, `kanagawa`, `gruvbox-dark`,
+`gruvbox-light`, `catppuccin-mocha`, `-macchiato`, `-frappe`, `-latte`, `solarized-dark` or
+`solarized-light`.
 
 ```sh
 phlegethon --print-theme > ~/.config/phlegethon/theme
@@ -98,6 +100,13 @@ Default keys (the config file is the full list):
 | Super+Shift+R / Super+Ctrl+R | reload config / restart |
 | Super+Shift+E | exit |
 
+### Launcher commands
+
+Type `!` for searches (`!yt lofi beats`) and `/` for actions (`/theme`, `/lock`, `/reload`).
+Return on an unmatched name searches the web. Add your own in `~/.config/phlegethon/commands`;
+`phlegethon --print-commands` shows the built-in list. Changes to the theme file apply within a
+second.
+
 ## Layout of the source
 
 | File | Contents |
@@ -110,6 +119,7 @@ Default keys (the config file is the full list):
 | `emit.blood` | manage and render sequences |
 | `monitors.blood` | monitor names, modes and workspace assignment |
 | `osd.blood` | the volume and brightness popup |
+| `commands.blood` | the launcher's `!` searches and `/` actions |
 | `input.blood` | touchpad settings |
 | `session.blood` | the state kept across a restart |
 | `bar.blood`, `paint.blood` | the built-in bar, and drawing with Cairo and Pango |

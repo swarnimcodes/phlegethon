@@ -180,7 +180,7 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     Images.translate(context, 0.0, (1.0 - opacity) * 10.0)
     Shapes.push_group(context)
 
-    let rows = std.num.min(std.num.max(l.hits.len(), 1), ROWS).to_u32().to_i32()
+    let rows = std.num.min(std.num.max(l.rows.len(), 1), ROWS).to_u32().to_i32()
     let panel_h = INPUT_H + rows * ROW_H + FOOT
     // A soft shadow: faint rounded rectangles, each a little larger than the next.
     for spread in 1..=SHADOW - 8 {
@@ -215,14 +215,13 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     Gfx.fill(context)
 
     let top = SHADOW + INPUT_H + FOOT / 2
-    if l.hits.is_empty() {
+    if l.rows.is_empty() {
         let (_, h) = set_text(layout, normal, "No matches", room)
         show_at(context, layout, text_x, top + (ROW_H - h) / 2, theme.muted >> 8)
     }
     let first = l.first_row()
-    let last = std.num.min(first + ROWS, l.hits.len())
+    let last = std.num.min(first + ROWS, l.rows.len())
     for row in first..last {
-        let i = l.hits[row]
         let y = top + (row - first).to_u32().to_i32() * ROW_H
         let selected = row == l.selected
         if selected {
@@ -231,25 +230,31 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
         }
         let ink = if selected { readable_on(theme.accent) >> 8 } else { theme.text >> 8 }
         let faint = if selected { ink } else { theme.muted >> 8 }
-        let (dw, dh) = set_text(layout, small, l.apps[i].detail, 220)
+        let (dw, dh) = set_text(layout, small, l.rows[row].detail, 220)
         show_at(context, layout, SHADOW + PANEL_W - 22 - dw, y + (ROW_H - dh) / 2, faint)
         let icon_x = SHADOW + 20
         let icon_y = y + (ROW_H - ICON) / 2
-        let icon = icon_surface(mut icons, l.apps[i].icon, theme.icon_theme, data_dirs)
-        if icon != 0 {
+        let icon = icon_surface(mut icons, l.rows[row].icon, theme.icon_theme, data_dirs)
+        let swatch = l.rows[row].swatch
+        if swatch != 0 {
+            set_rgba(context, 0xffffffff, 0.5)
+            rounded(context, icon_x, icon_y, ICON, ICON, 7)
+            set_rgba(context, swatch, 1.0)
+            rounded(context, icon_x + 1, icon_y + 1, ICON - 2, ICON - 2, 6)
+        } else if icon != 0 {
             draw_icon(context, icon, icon_x, icon_y)
         } else {
             // No image: a tile with the first letter.
             set_rgba(context, theme.surface, 1.0)
             rounded(context, icon_x, icon_y, ICON, ICON, 7)
-            let name = l.apps[i].name.clone()
+            let name = l.rows[row].title.clone()
             let end = name.floor_char_boundary(1)
             let letter: str = name[0..std.num.max(end, 1)]
             let (lw, lh) = set_text(layout, normal, letter, -1)
             show_at(context, layout, icon_x + (ICON - lw) / 2, icon_y + (ICON - lh) / 2, theme.text >> 8)
         }
         let name_x = icon_x + ICON + 14
-        let (_, h) = set_text(layout, normal, l.apps[i].name, SHADOW + PANEL_W - 22 - dw - 16 - name_x)
+        let (_, h) = set_text(layout, normal, l.rows[row].title, SHADOW + PANEL_W - 22 - dw - 16 - name_x)
         show_at(context, layout, name_x, y + (ROW_H - h) / 2, ink)
     }
 

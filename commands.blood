@@ -1,0 +1,123 @@
+/// What the launcher does besides starting apps: `!` searches and `/` actions. No I/O.
+namespace phlegethon
+
+/// A line of the commands file.
+pub struct Command {
+    /// A `!` search, whose `run` is an address. Otherwise a `/` action, whose `run` is a shell command.
+    search: bool
+    key: str
+    label: str
+    /// `{}` stands for what was typed after the key.
+    run: str
+}
+
+pub const PALETTES: [str; 11] = [
+    "phlegethon",
+    "tokyonight",
+    "kanagawa",
+    "gruvbox-dark",
+    "gruvbox-light",
+    "catppuccin-mocha",
+    "catppuccin-macchiato",
+    "catppuccin-frappe",
+    "catppuccin-latte",
+    "solarized-dark",
+    "solarized-light",
+]
+
+/// Used when there is no commands file. `phlegethon --print-commands` writes it out.
+pub fn default_commands() -> str {
+    r#"# phlegethon launcher commands, one per line:
+#   search KEY, LABEL, ADDRESS     typed as !KEY words
+#   run KEY, LABEL, COMMAND        typed as /KEY words
+# {} stands for the words. Do not put quotes around it.
+# The first search is also what Return does when no application matches.
+# /theme and /reload are built in.
+search g, Google, https://www.google.com/search?q={}
+search yt, YouTube, https://www.youtube.com/results?search_query={}
+search gh, GitHub, https://github.com/search?q={}
+run lock, Lock screen, swaylock -f -c 1e1e2e
+run suspend, Lock and suspend, swaylock -f -c 1e1e2e && systemctl suspend
+"#
+}
+
+pub fn parse_commands(src: str) -> Vec<Command> fails { BadLine } {
+    let commands: Vec<Command> = []
+    let lines = src.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if parse_command(line) is .Some(c) { commands.push(c) } else { fail BadLine { line: i + 1, text: line.clone() } }
+    }
+    commands
+}
+
+fn parse_command(line: str) -> Option<Command> {
+    let search = line.starts_with("search ")
+    if !search && !line.starts_with("run ") { return .None }
+    let from: u64 = if search { 7 } else { 4 }
+    let rest: str = line[from..]
+    let .Some(first) = (try rest.find(",")).ok() else { return .None }
+    let after: str = rest[first + 1..]
+    let .Some(second) = (try after.find(",")).ok() else { return .None }
+    let key = rest[0..first].trim()
+    let label = after[0..second].trim()
+    // The rest is taken whole, so it may hold commas.
+    let run = after[second + 1..].trim()
+    if key.is_empty() || key.contains(" ") || label.is_empty() || run.is_empty() { return .None }
+    .Some(Command { search, key: key.clone(), label: label.clone(), run: run.clone() })
+}
+
+/// Percent-encodes `text` for use inside a web address.
+pub fn encode(text: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if is_unreserved(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn is_unreserved(b: u8) -> bool {
+    let (a, z, big_a, big_z, zero, nine): (u8, u8, u8, u8, u8, u8) = ('a', 'z', 'A', 'Z', '0', '9')
+    let (dash, under, dot, tilde): (u8, u8, u8, u8) = ('-', '_', '.', '~')
+    (b >= a && b <= z) || (b >= big_a && b <= big_z) || (b >= zero && b <= nine) || b == dash || b == under || b == dot || b == tilde
+}
+
+/// Makes `text` a single shell word.
+pub fn shell_quote(text: str) -> str {
+    let inner = text.replace("'", "'\\''")
+    "'$inner'"
+}
+
+/// The shell command for `c` with `words` typed after it. The words are passed as an argument
+/// and never become part of the script, so nothing typed can run by itself.
+pub fn command_line(c: Command, words: str) -> str {
+    let script = if c.search { "xdg-open \"$$1\"" } else { c.run.replace("{}", "\"$$1\"") }
+    let arg = if c.search { c.run.replace("{}", encode(words)) } else { words.clone() }
+    let (quoted_script, quoted_arg) = (shell_quote(script), shell_quote(arg))
+    "setsid sh -c $quoted_script sh $quoted_arg"
+}
+
+/// The theme file's text switched to the palette `name`. Colour lines that would override it are
+/// commented out rather than lost; everything else is kept.
+pub fn with_palette(src: str, name: str) -> str {
+    let out = "theme $name\n"
+    for line in src.trim().split("\n") {
+        let text = line.trim()
+        if text.starts_with("theme ") { continue }
+        let colour = false
+        for key in ["background ", "surface ", "text ", "muted ", "accent "] {
+            if text.starts_with(key) { colour = true }
+        }
+        out.push(if colour { "# $line\n" } else { "$line\n" })
+    }
+    out
+}

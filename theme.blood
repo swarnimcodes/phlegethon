@@ -24,8 +24,9 @@ pub struct Theme {
 /// Used for anything the theme file leaves out. `phlegethon --print-theme` writes it out.
 pub fn default_theme() -> str {
     r#"# phlegethon theme: one setting per line. Colours are #RRGGBB or #RRGGBBAA.
-# A palette to start from: phlegethon, tokyonight or kanagawa. Colour lines after it override
-# it, so remove the ones below when choosing another palette.
+# A palette to start from: phlegethon, tokyonight, kanagawa, gruvbox-dark, gruvbox-light,
+# catppuccin-mocha, -macchiato, -frappe or -latte, solarized-dark or solarized-light.
+# Colour lines after it override it, so remove the ones below when choosing another palette.
 # theme tokyonight
 # Behind panels such as the bar.
 background #1e1e2e
@@ -81,6 +82,14 @@ fn use_palette(mut t: Theme, name: str) -> bool {
         "phlegethon" => [0x1e1e2eff, 0x45475aff, 0xcdd6f4ff, 0x9399b2ff, 0xe0533cff],
         "tokyonight" => [0x1a1b26ff, 0x414868ff, 0xc0caf5ff, 0x737aa2ff, 0x7aa2f7ff],
         "kanagawa" => [0x1f1f28ff, 0x54546dff, 0xdcd7baff, 0x727169ff, 0x7e9cd8ff],
+        "gruvbox-dark" => [0x282828ff, 0x504945ff, 0xebdbb2ff, 0xa89984ff, 0xfe8019ff],
+        "gruvbox-light" => [0xfbf1c7ff, 0xd5c4a1ff, 0x3c3836ff, 0x7c6f64ff, 0xaf3a03ff],
+        "catppuccin-mocha" => [0x1e1e2eff, 0x45475aff, 0xcdd6f4ff, 0xa6adc8ff, 0xcba6f7ff],
+        "catppuccin-macchiato" => [0x24273aff, 0x494d64ff, 0xcad3f5ff, 0xa5adcbff, 0xc6a0f6ff],
+        "catppuccin-frappe" => [0x303446ff, 0x51576dff, 0xc6d0f5ff, 0xa5adceff, 0xca9ee6ff],
+        "catppuccin-latte" => [0xeff1f5ff, 0xbcc0ccff, 0x4c4f69ff, 0x6c6f85ff, 0x8839efff],
+        "solarized-dark" => [0x002b36ff, 0x586e75ff, 0x93a1a1ff, 0x657b83ff, 0x268bd2ff],
+        "solarized-light" => [0xfdf6e3ff, 0x93a1a1ff, 0x586e75ff, 0x839496ff, 0x268bd2ff],
         _ => return false,
     }
     t.background = colors[0]

@@ -1,0 +1,67 @@
+namespace phlegethon
+
+fn typed(text: str) -> Launcher fails { BadLine } {
+    let l = Launcher.open([App { name: "Firefox", command: "firefox", detail: "", keywords: "" }], Map.new(), parse_commands(default_commands())?)
+    l.key(0, text, false)
+    l
+}
+
+fn titles(l: Launcher) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in l.rows {
+        out.push(r.title.clone())
+    }
+    out
+}
+
+fn chosen_line(mut l: Launcher) -> str {
+    l.choose()
+    if l.chosen is .Some(.Run(line)) { line.clone() } else { "" }
+}
+
+test "a search is encoded and cannot run anything" {
+    let l = typed("!yt it's; rm & more")?
+    assert titles(l) == ["Search YouTube for “it's; rm & more”"]
+    assert chosen_line(mut l) == "setsid sh -c 'xdg-open \"$$1\"' sh 'https://www.youtube.com/results?search_query=it%27s%3B%20rm%20%26%20more'"
+    let c = Command { search: false, key: "say", label: "Say", run: "echo {}" }
+    assert command_line(c, "$(reboot)") == "setsid sh -c 'echo \"$$1\"' sh '$(reboot)'"
+}
+
+test "prefixes list commands and Return completes a search" {
+    assert typed("!")?.rows.len() == 3
+    assert titles(typed("/")?) == ["Lock screen", "Lock and suspend", "Change theme", "Reload phlegethon"]
+    let l = typed("!y")?
+    l.choose()
+    assert l.query == "!yt "
+    assert !l.done
+}
+
+test "themes are listed, previewed and chosen" {
+    let l = typed("/theme kan")?
+    assert titles(l) == ["kanagawa"]
+    assert l.previewing() == Option<str>.Some("kanagawa")
+    l.choose()
+    assert l.chosen.is_some()
+}
+
+test "Return searches the web when no app matches" {
+    assert titles(typed("zzz")?) == ["Search Google for “zzz”"]
+    assert titles(typed("fire")?) == ["Firefox"]
+}
+
+test "choosing a palette keeps fonts and custom colours" {
+    let t = with_palette("theme phlegethon\naccent #ff0000\nfont Iosevka 12\n", "kanagawa")
+    assert t == "theme kanagawa\n# accent #ff0000\nfont Iosevka 12\n"
+    assert parse_theme(t)?.accent == parse_theme("theme kanagawa")?.accent
+}
+
+test "bad command lines are rejected" {
+    assert (try parse_commands("run x, only two")).is_err()
+    assert parse_commands("run x, X, a, b")?[0].run == "a, b"
+}
+
+test "every listed palette exists" {
+    for name in PALETTES {
+        let _ = parse_theme("theme $name")?
+    }
+}

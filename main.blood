@@ -154,12 +154,20 @@ fn adjust(level: Level, change: Change) -> Option<Reading> needs { std.sys.Proce
     parse_wpctl(output_of_command("wpctl", ["get-volume", target]))
 }
 
+/// How often the theme file is checked for changes, in nanoseconds.
+const WATCH_EVERY: u64 = 1_000_000_000
+
 /// Where state is kept between restarts: one file per Wayland display.
 fn session_path() -> Option<str> needs { std.sys.Env } {
+    runtime_path("state")
+}
+
+/// A file in `$XDG_RUNTIME_DIR` belonging to this display.
+fn runtime_path(kind: str) -> Option<str> needs { std.sys.Env } {
     let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return .None }
     let display = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "wayland-0"
     let name = display.replace("/", "-")
-    .Some("$dir/phlegethon-$name.state")
+    .Some("$dir/phlegethon-$name.$kind")
 }
 
 /// Starts this program again once we have let go of river.
@@ -303,7 +311,31 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
     let events: Vec<std.sys.PollEvent> = []
     let pools: Map<u32, i32> = Map.new()
     let due: u64 = 0
+    // Checked once a second: a changed theme file, and the launcher asking for a reload.
+    let look: u64 = 0
+    let theme_seen = theme_text()
+    let reload_request = runtime_path("reload")
     loop {
+        if std.sys.Clock.now() >= look {
+            look = std.sys.Clock.now() + WATCH_EVERY
+            let now = theme_text()
+            if now != theme_seen {
+                theme_seen = now.clone()
+                // A half-written or broken file leaves the colours as they are.
+                if (try parse_theme(now)).ok() is .Some(t) {
+                    let next = wm.config.clone()
+                    next.theme = t.clone()
+                    wm.set_config(next, mut out)
+                    flush(fd, mut out)?
+                }
+            }
+            if reload_request is .Some(path) {
+                if std.sys.Fs.exists(path) ?? false {
+                    let _ = (try std.sys.Fs.remove(path)).is_ok()
+                    wm.reload = true
+                }
+            }
+        }
         if wm.bar_on() && std.sys.Clock.now() >= due {
             wm.set_status(status_text(), mut out)
             due = std.sys.Clock.now() + STATUS_EVERY
@@ -344,6 +376,8 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes,
         let now = std.sys.Clock.now()
         let wait: Option<u64> = if wm.bar_on() { .Some(if due > now { due - now } else { 0 }) } else { .None }
         if frame is .Some(soon) { wait = .Some(std.num.min(wait ?? soon, soon)) }
+        let idle = if look > now { look - now } else { 0 }
+        wait = .Some(std.num.min(wait ?? idle, idle))
         if std.sys.Poll.wait(mut poller, mut events, wait)? == 0 { continue }
         receive(fd, mut rx)?
         while !wm.quit && next_msg(mut rx) is .Some(m) {
@@ -361,6 +395,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         }
         if std.os.args().contains("--print-theme") {
             std.sys.Stdio.write_out(default_theme())?
+            return 0
+        }
+        if std.os.args().contains("--print-commands") {
+            std.sys.Stdio.write_out(default_commands())?
             return 0
         }
         if std.os.args().contains("--launcher") {

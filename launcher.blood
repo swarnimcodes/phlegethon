@@ -28,22 +28,48 @@ pub fn fade_at(elapsed: u64) -> f64 {
     1.0 - left * left * left
 }
 
+/// What choosing a row does.
+pub enum Act {
+    /// Start the app at this index of `apps`.
+    App(u64)
+    /// Run a shell command.
+    Run(str)
+    /// Replace what is typed, to carry on from there.
+    Complete(str)
+    /// Switch to this palette.
+    Theme(str)
+    /// Tell the window manager to read its config again.
+    Reload
+}
+
+pub struct Row {
+    title: str
+    /// Shown small at the right.
+    detail: str
+    icon: str
+    /// A colour to show in place of an icon, or zero.
+    swatch: u32 = 0
+    act: Act
+}
+
 pub struct Launcher {
     apps: Vec<App>
     /// Launch counts by app name.
     uses: Map<str, u32>
+    commands: Vec<Command>
     query: str = ""
-    hits: Vec<u64>
+    rows: Vec<Row>
     selected: u64 = 0
-    /// Set when an app is chosen.
-    chosen: Option<u64>
+    /// Set when a row is chosen that ends the launcher.
+    chosen: Option<Act>
     done: bool = false
 }
 
-pub fn Launcher.open(move apps: Vec<App>, move uses: Map<str, u32>) -> Launcher {
+pub fn Launcher.open(move apps: Vec<App>, move uses: Map<str, u32>, move commands: Vec<Command>) -> Launcher {
     sort_by_name(mut apps)
-    let hits = search(apps, "", uses)
-    Launcher { apps, uses, hits, chosen: .None }
+    let l = Launcher { apps, uses, commands, rows: [], chosen: .None }
+    l.search_again()
+    l
 }
 
 pub fn Launcher.width() -> i32 { PANEL_W + 2 * SHADOW }
@@ -52,26 +78,95 @@ pub fn Launcher.height() -> i32 {
     INPUT_H + ROWS.to_u32().to_i32() * ROW_H + FOOT + 2 * SHADOW
 }
 
-/// The index in `hits` of the first row on screen.
+/// The index of the first row on screen.
 pub fn Launcher.first_row(l: Launcher) -> u64 {
     if l.selected >= ROWS { l.selected + 1 - ROWS } else { 0 }
 }
 
 fn Launcher.search_again(mut l: Launcher) {
-    l.hits = search(l.apps, l.query, l.uses)
+    let rows: Vec<Row> = []
+    if l.query.starts_with("!") {
+        l.command_rows(mut rows, true)
+    } else if l.query.starts_with("/") {
+        l.command_rows(mut rows, false)
+    } else {
+        for i in search(l.apps, l.query, l.uses) {
+            rows.push(Row { title: l.apps[i].name.clone(), detail: l.apps[i].detail.clone(), icon: l.apps[i].icon.clone(), act: .App(i) })
+        }
+        if rows.is_empty() {
+            for c in l.commands {
+                if !c.search { continue }
+                rows.push(search_row(c, l.query))
+                break
+            }
+        }
+    }
+    l.rows = rows
     l.selected = 0
 }
 
+/// Rows for `!key words` or `/key words`. Before a space the key may be partly typed.
+fn Launcher.command_rows(l: Launcher, mut rows: Vec<Row>, searches: bool) {
+    let typed: str = l.query[1..]
+    let space = (try typed.find(" ")).ok()
+    let key: str = if space is .Some(at) { typed[0..at].clone() } else { typed.clone() }
+    let words: str = if space is .Some(at) { typed[at..].trim().clone() } else { "" }
+    let exact = space.is_some()
+    for c in l.commands {
+        if c.search != searches || (exact && c.key != key) || !c.key.starts_with(key) { continue }
+        if searches && !words.is_empty() {
+            rows.push(search_row(c, words))
+        } else if searches {
+            let name = c.key.clone()
+            rows.push(Row { title: "Search ${c.label}", detail: "!$name", icon: "system-search", act: .Complete("!$name ") })
+        } else {
+            let name = c.key.clone()
+            rows.push(Row { title: c.label.clone(), detail: "/$name", icon: "system-run", act: .Run(command_line(c, words)) })
+        }
+    }
+    if searches { return }
+    if exact && key == "theme" {
+        for name in PALETTES {
+            if !name.starts_with(words) { continue }
+            let accent = if (try parse_theme("theme $name")).ok() is .Some(t) { t.accent } else { 0 }
+            rows.push(Row { title: name.clone(), detail: "theme", icon: "", swatch: accent, act: .Theme(name.clone()) })
+        }
+    } else if !exact && "theme".starts_with(key) {
+        rows.push(Row { title: "Change theme", detail: "/theme", icon: "preferences-desktop-theme", act: .Complete("/theme ") })
+    }
+    if "reload".starts_with(key) && (!exact || key == "reload") {
+        rows.push(Row { title: "Reload phlegethon", detail: "/reload", icon: "view-refresh", act: .Reload })
+    }
+}
+
+fn search_row(c: Command, words: str) -> Row {
+    let label = c.label.clone()
+    let key = c.key.clone()
+    Row { title: "Search $label for “$words”", detail: "!$key", icon: "system-search", act: .Run(command_line(c, words)) }
+}
+
+/// The palette the selected row would switch to, to show it before it is chosen.
+pub fn Launcher.previewing(l: Launcher) -> Option<str> {
+    if l.selected < l.rows.len() {
+        if l.rows[l.selected].act is .Theme(name) { return .Some(name.clone()) }
+    }
+    .None
+}
+
 fn Launcher.step(mut l: Launcher, back: bool) {
-    let n = l.hits.len()
+    let n = l.rows.len()
     if n > 0 { l.selected = (l.selected + if back { n - 1 } else { 1 }) % n }
 }
 
 pub fn Launcher.choose(mut l: Launcher) {
-    if l.selected < l.hits.len() {
-        l.chosen = .Some(l.hits[l.selected])
-        l.done = true
+    if l.selected >= l.rows.len() { return }
+    if l.rows[l.selected].act is .Complete(text) {
+        l.query = text.clone()
+        l.search_again()
+        return
     }
+    l.chosen = .Some(l.rows[l.selected].act.clone())
+    l.done = true
 }
 
 /// One key press: its keysym, the text it types, and whether Ctrl is held.
@@ -100,16 +195,16 @@ pub fn Launcher.key(mut l: Launcher, sym: u32, text: str, ctrl: bool) {
     }
 }
 
-/// The row of `hits` under the point, in surface coordinates.
+/// The row under the point, in surface coordinates.
 pub fn Launcher.row_at(l: Launcher, x: i32, y: i32) -> Option<u64> {
     let top = SHADOW + INPUT_H
     if x < SHADOW || x >= SHADOW + PANEL_W || y < top { return .None }
     let row = l.first_row() + ((y - top) / ROW_H).to_u32().to_u64()
-    if row < l.first_row() + ROWS && row < l.hits.len() { .Some(row) } else { .None }
+    if row < l.first_row() + ROWS && row < l.rows.len() { .Some(row) } else { .None }
 }
 
 /// Whether the point is on the panel rather than the transparent surround.
 pub fn Launcher.inside(l: Launcher, x: i32, y: i32) -> bool {
-    let rows = std.num.min(std.num.max(l.hits.len(), 1), ROWS).to_u32().to_i32()
+    let rows = std.num.min(std.num.max(l.rows.len(), 1), ROWS).to_u32().to_i32()
     x >= SHADOW && x < SHADOW + PANEL_W && y >= SHADOW && y < SHADOW + INPUT_H + rows * ROW_H + FOOT
 }

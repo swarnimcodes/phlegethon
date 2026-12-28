@@ -216,11 +216,42 @@ fn remember_use(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+fn load_commands() -> Vec<Command> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if config_dir() is .Some(dir) {
+        let path = "$dir/commands"
+        if std.sys.Fs.exists(path) ?? false {
+            try {
+                return parse_commands(std.sys.Fs.read_text(path)?)?
+            } catch {
+                BadLine { line, text } => std.sys.Stdio.eprintln("phlegethon: $path:$line: bad line: $text"),
+                _ => std.sys.Stdio.eprintln("phlegethon: cannot read $path"),
+            }
+        }
+    }
+    try { parse_commands(default_commands())? } catch { BadLine { .. } => [] }
+}
+
+/// The theme file's text, or nothing if there is none.
+fn theme_text() -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = config_dir() else { return "" }
+    std.sys.Fs.read_text("$dir/theme") ?? ""
+}
+
+fn save_palette(name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(dir) = config_dir() else { return }
+    let path = "$dir/theme"
+    let text = with_palette(theme_text(), name)
+    let made = (try std.sys.Fs.make_dir_all(dir)).is_ok()
+    if !made || (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())).is_err() {
+        std.sys.Stdio.eprintln("phlegethon: cannot write $path")
+    }
+}
+
 /// Connects, shows the panel, and runs what is chosen.
 fn launch(fd: std.os.Fd) needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
     let history = uses_dir()
     let uses = parse_uses(std.sys.Fs.read_text("$history/launches") ?? "")
-    let l = Launcher.open(installed_apps(), uses)
+    let l = Launcher.open(installed_apps(), uses, load_commands())
     let out = std.bytes.Bytes.new()
     let rx = std.bytes.Bytes.new()
     send1(mut out, 1, 1, L_REGISTRY)
@@ -294,6 +325,7 @@ fn launch(fd: std.os.Fd) needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys
     std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
     let events: Vec<std.sys.PollEvent> = []
     let theme = load_theme()
+    let written = theme_text()
     let c = Client { fds: [] }
     let icons: Map<str, u64> = Map.new()
     let dirs = data_dirs()
@@ -301,7 +333,12 @@ fn launch(fd: std.os.Fd) needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys
         if c.configured && c.dirty {
             let offset = if c.flip { frame.to_u32().to_u64() } else { 0 }
             let opacity = if c.shown_at == 0 { 0.0 } else { fade_at(std.sys.Clock.now() - c.shown_at) }
-            paint_launcher(memory, offset, l, opacity, theme, mut icons, dirs)
+            // A highlighted palette is shown exactly as it would be saved.
+            let shown = theme.clone()
+            if l.previewing() is .Some(name) {
+                if (try parse_theme(with_palette(written, name))).ok() is .Some(t) { shown = t.clone() }
+            }
+            paint_launcher(memory, offset, l, opacity, shown, mut icons, dirs)
             // Timed from after the first frame, which also loads the icons.
             if c.shown_at == 0 { c.shown_at = std.sys.Clock.now() }
             c.settled = opacity >= 1.0
@@ -348,14 +385,26 @@ fn launch(fd: std.os.Fd) needs { Gfx, Images, Receive, Shapes, Sys, Xkb, std.sys
     }
     let _ = Sys.close(memory)
 
-    if l.chosen is .Some(i) {
-        remember_use(l.apps[i].name)
-        let command = l.apps[i].command.clone()
-        if l.apps[i].terminal {
-            let terminal = std.sys.Env.var_non_empty("TERMINAL") ?? "foot"
-            spawn("setsid $terminal -e $command")
-        } else {
-            spawn("setsid $command")
+    if l.chosen is .Some(act) {
+        match act {
+            .App(i) => {
+                remember_use(l.apps[i].name)
+                let command = l.apps[i].command.clone()
+                if l.apps[i].terminal {
+                    let terminal = std.sys.Env.var_non_empty("TERMINAL") ?? "foot"
+                    spawn("setsid $terminal -e $command")
+                } else {
+                    spawn("setsid $command")
+                }
+            }
+            .Run(line) => spawn(line),
+            .Theme(name) => save_palette(name),
+            .Reload => if runtime_path("reload") is .Some(path) {
+                if (try std.sys.Fs.write_atomic(path, std.bytes.of_str("").view_of())).is_err() {
+                    std.sys.Stdio.eprintln("phlegethon: cannot write $path")
+                }
+            },
+            .Complete(_) => {}
         }
     }
 }

@@ -5,11 +5,11 @@ fn app(name: str) -> App {
 }
 
 fn open() -> Launcher {
-    Launcher.open([app("Text Editor"), app("Firefox"), app("Files"), app("foot")], Map.new())
+    Launcher.open([app("Text Editor"), app("Firefox"), app("Files"), app("foot")], Map.new(), [])
 }
 
 fn top(l: Launcher) -> str {
-    if l.hits.is_empty() { "" } else { l.apps[l.hits[0]].name.clone() }
+    if l.rows.is_empty() { "" } else { l.rows[0].title.clone() }
 }
 
 fn type_in(mut l: Launcher, text: str) {
@@ -25,7 +25,7 @@ test "desktop entries are read and filtered" {
 
 test "typing narrows and ranks the list" {
     let l = open()
-    assert l.hits.len() == 4
+    assert l.rows.len() == 4
     assert top(l) == "Files"
     type_in(mut l, "f")
     type_in(mut l, "i")
@@ -35,7 +35,7 @@ test "typing narrows and ranks the list" {
     l.key(0xff08, "", false)
     assert l.query == "fi"
     l.key(0, "tx", false)
-    assert l.hits.is_empty()
+    assert l.rows.is_empty()
 }
 
 test "a prefix beats a later word, which beats scattered letters" {
@@ -51,7 +51,7 @@ test "return chooses the selected app and escape closes" {
     let l = open()
     l.key(0xff54, "", false)
     l.key(0xff0d, "\r", false)
-    let name = if l.chosen is .Some(i) { l.apps[i].name.clone() } else { "" }
+    let name = if l.chosen is .Some(.App(i)) { l.apps[i].name.clone() } else { "" }
     assert name == "Firefox"
     let other = open()
     other.key(0xff1b, "", false)
@@ -72,7 +72,7 @@ test "apps launched more often come first, within their kind of match" {
     let history = record_use(record_use(record_use("", "foot"), "Firefox"), "foot")
     let uses = parse_uses(history)
     assert uses.lookup("foot") == Option<u32>.Some(2)
-    let l = Launcher.open([app("Files"), app("Firefox"), app("foot"), app("Barefoot")], uses)
+    let l = Launcher.open([app("Files"), app("Firefox"), app("foot"), app("Barefoot")], uses, [])
     assert top(l) == "foot"
     l.key(0, "fi", false)
     assert top(l) == "Firefox"

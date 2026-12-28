@@ -58,6 +58,8 @@ To check it visually, run `river -c <script that execs ./phlegethon>` inside a s
 
 ### Launcher
 
+Commands are data (`commands.blood`, the user's `commands` file). Typed words reach a shell only as `$1`, never as script text. The window manager checks the theme file once a second and applies changes; the launcher asks for a config reload by writing `phlegethon-<display>.reload`.
+
 `phlegethon --launcher` is a separate process and Wayland client, not part of the window manager. `launcher.blood` and `apps.blood` are pure; `launcher_main.blood` does the I/O and uses `recvmsg` because the keymap arrives as a descriptor. Its object ids are the `L_*` constants and must be created in ascending order. To test typing, send keys to a nested river with a virtual-keyboard client.
 
 ### Theme
