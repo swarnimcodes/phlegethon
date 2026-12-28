@@ -76,6 +76,24 @@ fn draw_glyph(context: u64, glyph: Glyph, level: i32, x: i32, y: i32, color: u32
         .Muted => draw_symbol(context, .Volume, 0, true, 0.0, 0.0, ink),
         .Battery => draw_symbol(context, .Unplugged, percent, false, 0.0, 0.0, ink),
         .Bolt => draw_symbol(context, .Charging, 0, false, 0.0, 0.0, ink),
+        .Mic => {
+            Strokes.width(context, 2.0)
+            Strokes.cap(context, 1)
+            set_rgb(context, color)
+            // The capsule, the cradle under it and the stand.
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 7.0, 3.5, 2.0 * HALF_PI, 4.0 * HALF_PI)
+            Shapes.arc(context, 12.0, 11.0, 3.5, 0.0, 2.0 * HALF_PI)
+            Shapes.close_path(context)
+            Strokes.stroke(context)
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 11.0, 7.0, 0.0, 2.0 * HALF_PI)
+            Strokes.stroke(context)
+            Shapes.new_path(context)
+            Gfx.move_to(context, 12.0, 18.0)
+            Strokes.line_to(context, 12.0, 21.0)
+            Strokes.stroke(context)
+        }
         .Bell => {
             Strokes.width(context, 2.0)
             Strokes.cap(context, 1)

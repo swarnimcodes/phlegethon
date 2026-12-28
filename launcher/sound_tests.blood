@@ -1,0 +1,34 @@
+namespace phlegethon
+
+fn sound_sample() -> str {
+    "Sink #50\n\tState: RUNNING\n\tName: card\n\tDescription: Built-in Audio Analog Stereo\n\tProperties:\n\t\tdevice.name = \"x\"\n\tPorts:\n\t\tspk: Speakers (type: Speaker, priority: 10000, availability unknown)\n\t\thp: Headphones (type: Headphones, priority: 9900, availability group: Legacy 4, not available)\n\t\tline: Line Out (type: Line, priority: 1, available)\n\tActive Port: spk\n\tFormats:\n\t\tpcm\nSink #60\n\tName: buds\n\tDescription: Buds\nSource #51\n\tName: card.monitor\n\tDescription: Monitor of Built-in Audio\n"
+}
+
+test "each plugged port and each portless device is a row, and monitors are not" {
+    let rows = sound_rows(sound_sample(), "card\n", "", "", "Mute: no")
+    assert labels(rows) == ["Output|", "Speakers|Built-in Audio  ✓", "Line Out|Built-in Audio", "Buds|", "|", "Volume control|"]
+    // With one card there is nothing to tell apart.
+    let one = sound_rows("Sink #1\n\tName: c\n\tDescription: Card\n\tPorts:\n\t\ts: Speakers (type: Speaker)\n\tActive Port: s\n", "c", "", "", "")
+    assert labels(one) == ["Output|", "Speakers|✓", "|", "Volume control|"]
+}
+
+test "inputs follow outputs, with a mute switch" {
+    let mic = "Source #51\n\tName: mic\n\tDescription: Webcam\n"
+    let rows = sound_rows(sound_sample(), "buds", mic, "mic", "Mute: yes")
+    assert labels(rows) == ["Output|", "Speakers|Built-in Audio", "Line Out|Built-in Audio", "Buds|✓", "Input|", "Webcam|✓", "Unmute microphone|Muted", "|", "Volume control|"]
+}
+
+test "section names are never selected, and a search drops them" {
+    let l = Launcher.menu("Sound", sound_rows(sound_sample(), "card", "Source #1\n\tName: mic\n\tDescription: Webcam\n", "mic", ""))
+    assert l.rows[l.selected].title == "Speakers"
+    l.key(KEY_UP, "", false)
+    assert l.rows[l.selected].title == "Volume control"
+    l.key(KEY_DOWN, "", false)
+    assert l.rows[l.selected].title == "Speakers"
+    assert l.row_at(SHADOW + 1, SHADOW + INPUT_H + 1).is_none()
+    assert l.row_at(SHADOW + 1, SHADOW + INPUT_H + HEADING_H + 1) == .Some(1u64)
+    l.key(0, "o", false)
+    for r in l.rows {
+        assert !r.heading
+    }
+}

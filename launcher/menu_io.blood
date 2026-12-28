@@ -13,6 +13,8 @@ fn menu_title(menu: str) -> str {
         "Bluetooth"
     } else if menu == "power" {
         "Power"
+    } else if menu == "sound" {
+        "Sound"
     } else if menu == "notifications" {
         "Notifications"
     } else {
@@ -26,6 +28,14 @@ fn menu_rows(menu: str) -> Vec<Row> needs { std.sys.Env, std.sys.Fs, std.sys.Net
     if parts.len() == 3 { return tray_menu_rows(parts[1], parts[2]) }
     if menu == "power" {
         return power_rows(output_of_command("powerprofilesctl", ["list"]), output_of_command("powerprofilesctl", ["get"]))
+    }
+    if menu == "sound" {
+        let sinks = output_of_command("env", ["LC_ALL=C", "pactl", "list", "sinks"])
+        let sink = output_of_command("pactl", ["get-default-sink"])
+        let sources = output_of_command("env", ["LC_ALL=C", "pactl", "list", "sources"])
+        let source = output_of_command("pactl", ["get-default-source"])
+        let mute = output_of_command("env", ["LC_ALL=C", "pactl", "get-source-mute", "@DEFAULT_SOURCE@"])
+        return sound_rows(sinks, sink, sources, source, mute)
     }
     if menu == "wifi" {
         let radio = output_of_command("nmcli", ["radio", "wifi"])

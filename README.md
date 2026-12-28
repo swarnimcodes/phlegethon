@@ -18,6 +18,7 @@ beyond Blood's standard library are Cairo and Pango for drawing libjpeg-turbo fo
 - Layer shell (bars, launchers) with exclusive zones
 - Plain-text config, reloadable in place
 - Volume and brightness keys with an on-screen level popup (through `wpctl` and `brightnessctl`)
+- Click the volume on the bar to choose speakers, headphones or a microphone, and to mute the microphone (through `pactl`)
 - A popup when the charger is plugged in or out
 - Applications follow the dark preference, GTK theme and fonts, through the settings portal
 - Notification popups in your theme, with images, buttons, progress bars and replacement; `notifications false` leaves them to another daemon

@@ -63,7 +63,7 @@ To check it visually, run `river -c <script that execs ./phlegethon>` inside a s
 
 ### Dropdowns and tray
 
-`phlegethon --menu wifi|bluetooth|power|tray` is the launcher with a fixed list (`launcher/menus.blood`, `tray/traymenu.blood`). Work that should keep the panel open is a `Job`; secrets go in its `input`, never its arguments.
+`phlegethon --menu wifi|bluetooth|sound|power|tray` is the launcher with a fixed list (`launcher/menus.blood`, `launcher/sound.blood`, `tray/traymenu.blood`). Work that should keep the panel open is a `Job`; secrets go in its `input`, never its arguments.
 
 `phlegethon --tray` is a separate process that owns `org.kde.StatusNotifierWatcher`, speaking D-Bus itself (`tray/dbus.blood`, pure; `tray/tray.blood`, the state machine). It writes the icons to `phlegethon-<display>.tray`, which the window manager reads. Test it in a nested river under `dbus-run-session`, and stop the processes it leaves behind.
 

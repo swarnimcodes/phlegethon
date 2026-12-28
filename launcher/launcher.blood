@@ -8,6 +8,9 @@ pub const MENU_W: i32 = 340
 pub const INPUT_H: i32 = 60
 pub const ROW_H: i32 = 44
 pub const ROWS: u64 = 7
+/// A section's name, and the line that ends the last section.
+pub const HEADING_H: i32 = 28
+pub const DIVIDER_H: i32 = 11
 /// Rows with a second line, as the notification center has.
 pub const TALL_ROW_H: i32 = 56
 pub const CENTER_W: i32 = 420
@@ -81,6 +84,8 @@ pub struct Row {
     /// The application this row gathers, and whether the row sits under one that does.
     group: str = ""
     child: bool = false
+    /// Names the rows under it, or only divides them if the title is empty. Never selected.
+    heading: bool = false
     act: Act
 }
 
@@ -141,6 +146,20 @@ pub fn Launcher.center(move history: Vec<Past>, today: str) -> Launcher {
 }
 
 pub fn Launcher.row_h(l: Launcher) -> i32 { if l.tall { TALL_ROW_H } else { ROW_H } }
+
+pub fn Launcher.height_of(l: Launcher, row: u64) -> i32 {
+    if !l.rows[row].heading { l.row_h() } else if l.rows[row].title.is_empty() { DIVIDER_H } else { HEADING_H }
+}
+
+/// The height of the panel as it is now: the input, the rows on screen and the foot.
+pub fn Launcher.panel_h(l: Launcher) -> i32 {
+    if l.rows.is_empty() { return INPUT_H + l.row_h() + FOOT }
+    let total = INPUT_H + FOOT
+    for row in l.first_row()..std.num.min(l.first_row() + ROWS, l.rows.len()) {
+        total += l.height_of(row)
+    }
+    total
+}
 
 /// Opens out or closes what `name` has sent, leaving its row selected.
 fn Launcher.set_expanded(mut l: Launcher, name: str, open: bool) {
@@ -223,7 +242,8 @@ fn Launcher.search_again(mut l: Launcher) {
     } else if !l.title.is_empty() {
         let wanted = lower(l.query)
         for r in l.items {
-            if wanted.is_empty() || lower(r.title).contains(wanted) { rows.push(r.clone()) }
+            // Matches are listed by themselves, without their sections.
+            if wanted.is_empty() || (!r.heading && lower(r.title).contains(wanted)) { rows.push(r.clone()) }
         }
     } else if l.query.starts_with("=") {
         let typed: str = l.query[1..]
@@ -249,6 +269,7 @@ fn Launcher.search_again(mut l: Launcher) {
     l.rows = rows
     // Return on what is already connected would disconnect it, so do not start there.
     l.selected = if l.rows.len() > 1 && l.rows[0].marked && l.query.is_empty() { 1 } else { 0 }
+    if l.selected < l.rows.len() && l.rows[l.selected].heading { l.step(false) }
 }
 
 /// The answer to what is typed, if it is a calculation and no application is called that.
@@ -328,7 +349,10 @@ pub fn Launcher.previewing(l: Launcher) -> Option<str> {
 
 fn Launcher.step(mut l: Launcher, back: bool) {
     let n = l.rows.len()
-    if n > 0 { l.selected = (l.selected + if back { n - 1 } else { 1 }) % n }
+    for _ in 0..n {
+        l.selected = (l.selected + if back { n - 1 } else { 1 }) % n
+        if !l.rows[l.selected].heading { break }
+    }
 }
 
 pub fn Launcher.choose(mut l: Launcher) {
@@ -387,12 +411,15 @@ pub fn Launcher.key(mut l: Launcher, sym: u32, text: str, ctrl: bool) {
 pub fn Launcher.row_at(l: Launcher, x: i32, y: i32) -> Option<u64> {
     let top = SHADOW + INPUT_H
     if x < SHADOW || x >= SHADOW + l.panel || y < top { return .None }
-    let row = l.first_row() + ((y - top) / l.row_h()).to_u32().to_u64()
-    if row < l.first_row() + ROWS && row < l.rows.len() { .Some(row) } else { .None }
+    let bottom = top
+    for row in l.first_row()..std.num.min(l.first_row() + ROWS, l.rows.len()) {
+        bottom += l.height_of(row)
+        if y < bottom { return if l.rows[row].heading { .None } else { .Some(row) } }
+    }
+    .None
 }
 
 /// Whether the point is on the panel rather than the transparent surround.
 pub fn Launcher.inside(l: Launcher, x: i32, y: i32) -> bool {
-    let rows = std.num.min(std.num.max(l.rows.len(), 1), ROWS).to_u32().to_i32()
-    x >= SHADOW && x < SHADOW + l.panel && y >= SHADOW && y < SHADOW + INPUT_H + rows * l.row_h() + FOOT
+    x >= SHADOW && x < SHADOW + l.panel && y >= SHADOW && y < SHADOW + l.panel_h()
 }

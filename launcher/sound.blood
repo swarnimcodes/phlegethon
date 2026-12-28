@@ -1,0 +1,126 @@
+/// The sound dropdown: where sound goes and where it comes from, built from what `pactl`
+/// prints. No I/O.
+namespace phlegethon
+
+/// A socket on a sound card, such as its speakers or the headphone jack.
+struct SoundPort {
+    name: str
+    label: str
+}
+
+/// A sink or source, with the ports that have something on them.
+struct SoundDevice {
+    name: str
+    label: str
+    ports: Vec<SoundPort>
+    active: str
+}
+
+/// `text` is `pactl list sinks` or `pactl list sources` in the C locale. What only listens
+/// to an output (a monitor) is left out, as are ports with nothing plugged in.
+fn parse_sound_devices(text: str) -> Vec<SoundDevice> {
+    let devices: Vec<SoundDevice> = []
+    let in_ports = false
+    for line in text.split("\n") {
+        if line.starts_with("Sink #") || line.starts_with("Source #") {
+            devices.push(SoundDevice { name: "", label: "", ports: [], active: "" })
+            in_ports = false
+            continue
+        }
+        if devices.is_empty() { continue }
+        let at = devices.len() - 1
+        let item = line.trim()
+        if line.starts_with("\t\t") {
+            if !in_ports || item.ends_with(", not available)") { continue }
+            let parts = item.split(": ")
+            if parts.len() < 2 { continue }
+            let label: str = parts[1].split(" (")[0].clone()
+            devices[at].ports.push(SoundPort { name: parts[0].clone(), label })
+            continue
+        }
+        in_ports = item == "Ports:"
+        if item.starts_with("Name: ") {
+            devices[at].name = item[6..].clone()
+        } else if item.starts_with("Description: ") {
+            devices[at].label = item[13..].clone().replace(" Analog Stereo", "")
+        } else if item.starts_with("Active Port: ") {
+            devices[at].active = item[13..].clone()
+        }
+    }
+    let out: Vec<SoundDevice> = []
+    for d in devices {
+        if !d.name.is_empty() && !d.name.ends_with(".monitor") {
+            out.push(SoundDevice { name: d.name.clone(), label: d.label.clone(), ports: copy_ports(d.ports), active: d.active.clone() })
+        }
+    }
+    out
+}
+
+fn copy_ports(ports: Vec<SoundPort>) -> Vec<SoundPort> {
+    let out: Vec<SoundPort> = []
+    for p in ports {
+        out.push(SoundPort { name: p.name.clone(), label: p.label.clone() })
+    }
+    out
+}
+
+/// One row for each port of each device, or one for a device without a choice of ports.
+/// `kind` is `sink` or `source`, and `current` names the default one.
+fn sound_side(mut rows: Vec<Row>, text: str, current: str, kind: str, glyph: Glyph) {
+    let devices = parse_sound_devices(text)
+    // The card's name only tells anything apart when there is more than one.
+    let several = devices.len() > 1
+    for d in devices {
+        let ports = copy_ports(d.ports)
+        if ports.is_empty() { ports.push(SoundPort { name: "", label: "" }) }
+        for p in ports {
+            let active = d.name == current && (p.name.is_empty() || p.name == d.active)
+            // A port says more than its card: "Headphones", on "Built-in Audio".
+            let title = if p.label.is_empty() { d.label.clone() } else { p.label.clone() }
+            let about = if p.label.is_empty() || !several { "" } else { d.label.clone() }
+            let detail = if !active { about } else if about.is_empty() { "✓" } else { "$about  ✓" }
+            let script = if p.name.is_empty() {
+                "pactl set-default-$kind \"$$1\""
+            } else {
+                "pactl set-$kind-port \"$$1\" \"$$2\" && pactl set-default-$kind \"$$1\""
+            }
+            let todo = Job { program: "sh", args: ["-c", script, "sh", d.name.clone(), p.name.clone()], busy: "Switching…", stay: true, undo: [] }
+            rows.push(Row { title, detail, icon: "", glyph: .Some(glyph), marked: active, act: .Do(todo) })
+        }
+    }
+}
+
+fn heading_row(title: str) -> Row {
+    Row { title: title.clone(), detail: "", icon: "", heading: true, act: .Complete("") }
+}
+
+/// `sinks` and `sources` are `pactl list`, the two names are `pactl get-default-sink` and
+/// `get-default-source`, and `mute` is `pactl get-source-mute @DEFAULT_SOURCE@`. Outputs come
+/// first, then inputs. The list stays open, so that both can be chosen.
+pub fn sound_rows(sinks: str, sink: str, sources: str, source: str, mute: str) -> Vec<Row> {
+    let outputs: Vec<Row> = []
+    sound_side(mut outputs, sinks, sink.trim(), "sink", .Speaker)
+    let inputs: Vec<Row> = []
+    sound_side(mut inputs, sources, source.trim(), "source", .Mic)
+    let rows: Vec<Row> = []
+    if !outputs.is_empty() {
+        rows.push(heading_row("Output"))
+        for r in outputs {
+            rows.push(r.clone())
+        }
+    }
+    if !inputs.is_empty() {
+        rows.push(heading_row("Input"))
+        for r in inputs {
+            rows.push(r.clone())
+        }
+        let muted = mute.contains("yes")
+        let todo = Job { program: "pactl", args: ["set-source-mute", "@DEFAULT_SOURCE@", "toggle"], busy: "Switching…", stay: true, undo: [] }
+        let title = if muted { "Unmute microphone" } else { "Mute microphone" }
+        rows.push(Row { title, detail: if muted { "Muted" } else { "" }, icon: "", glyph: .Some(.Mic), act: .Do(todo) })
+    }
+    if rows.is_empty() { rows.push(Row { title: "No sound devices", detail: "", icon: "", act: .Complete("") }) }
+    rows.push(heading_row(""))
+    rows.push(Row { title: "Volume control", detail: "", icon: "", glyph: .Some(.Speaker), act: .Run("setsid pavucontrol") })
+    rows
+}

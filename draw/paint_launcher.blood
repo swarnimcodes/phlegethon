@@ -26,8 +26,7 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     Images.translate(context, 0.0, (1.0 - opacity) * 10.0)
     Shapes.push_group(context)
 
-    let rows = std.num.min(std.num.max(l.rows.len(), 1), ROWS).to_u32().to_i32()
-    let panel_h = INPUT_H + rows * row_h + FOOT
+    let panel_h = l.panel_h()
     // A soft shadow: faint rounded rectangles, each a little larger than the next.
     for spread in 1..=SHADOW - 8 {
         set_rgba(context, 0x000000ff, 0.018)
@@ -67,8 +66,21 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     }
     let first = l.first_row()
     let last = std.num.min(first + ROWS, l.rows.len())
+    let next = top
     for row in first..last {
-        let y = top + (row - first).to_u32().to_i32() * row_h
+        let y = next
+        next += l.height_of(row)
+        if l.rows[row].heading {
+            if l.rows[row].title.is_empty() {
+                set_rgba(context, theme.surface, 0.6)
+                Gfx.rectangle(context, (SHADOW + 20).to_f64(), (y + DIVIDER_H / 2).to_f64(), (l.panel - 40).to_f64(), 1.0)
+                Gfx.fill(context)
+            } else {
+                let (_, h) = set_text(layout, small, l.rows[row].title, room)
+                show_at(context, layout, text_x, y + HEADING_H - h - 3, theme.muted >> 8)
+            }
+            continue
+        }
         let selected = row == l.selected
         if selected {
             set_rgba(context, theme.accent, 1.0)

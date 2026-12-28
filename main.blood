@@ -22,7 +22,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             if which == "tray" {
                 if i + 2 >= arguments.len() { return 2 }
                 which = "tray\t${arguments[i + 1]}\t${arguments[i + 2]}"
-            } else if which != "wifi" && which != "bluetooth" && which != "power" && which != "notifications" {
+            } else if which != "wifi" && which != "bluetooth" && which != "power" && which != "sound" && which != "notifications" {
                 return 2
             }
             provide { Gfx, Images, Jpeg, Pixels, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
