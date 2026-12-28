@@ -13,6 +13,8 @@ layout bsp
 # workspace_layout 8 monocle
 # workspace_layout 9 scrolling
 focus_follows_pointer true
+# Content follows your fingers. Leave commented to keep the touchpad's own setting.
+# touchpad_natural_scroll true
 # The built-in bar. Set to false to use another one.
 bar true
 # startup waybar
@@ -32,6 +34,14 @@ bind super, d, spawn, phlegethon --launcher
 bind super+shift, d, spawn, fuzzel
 bind super, q, close
 bind super+shift, e, exit
+
+# Volume and brightness keys, with a popup showing the level.
+bind none, XF86AudioRaiseVolume, volume, up
+bind none, XF86AudioLowerVolume, volume, down
+bind none, XF86AudioMute, volume, mute
+bind none, XF86AudioMicMute, mic, mute
+bind none, XF86MonBrightnessUp, brightness, up
+bind none, XF86MonBrightnessDown, brightness, down
 bind super+shift, r, reload
 # Runs the installed binary again, keeping windows where they are.
 bind super+ctrl, r, restart

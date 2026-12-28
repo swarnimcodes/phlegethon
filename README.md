@@ -17,6 +17,8 @@ beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon fo
 - A built-in bar: clickable workspaces, window title, battery and clock (`bar false` turns it off)
 - Layer shell (bars, launchers) with exclusive zones
 - Plain-text config, reloadable in place
+- Volume and brightness keys with an on-screen level popup (through `wpctl` and `brightnessctl`)
+- Touchpad scroll direction
 - Restarts in place: windows, layouts and workspaces stay as they were
 
 ## Build
@@ -107,6 +109,8 @@ Default keys (the config file is the full list):
 | `state.blood`, `actions.blood` | the model: river's events and key actions |
 | `emit.blood` | manage and render sequences |
 | `monitors.blood` | monitor names, modes and workspace assignment |
+| `osd.blood` | the volume and brightness popup |
+| `input.blood` | touchpad settings |
 | `session.blood` | the state kept across a restart |
 | `bar.blood`, `paint.blood` | the built-in bar, and drawing with Cairo and Pango |
 | `apps.blood`, `icons.blood`, `launcher.blood`, `launcher_main.blood` | the launcher: desktop files and search, its model, and its Wayland client |
@@ -122,4 +126,4 @@ Only `main.blood` and `system.blood` do I/O, so the tests drive the window manag
 - Interactive resize always drags the bottom-right corner
 - Multiple monitors have only been tested in a nested river, not on real hardware
 - No setup screen for a new monitor; edit the config
-- Input devices and monitor modes are left to other tools
+- The only input setting is touchpad scroll direction

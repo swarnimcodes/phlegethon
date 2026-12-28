@@ -25,6 +25,7 @@ pub enum Action {
     Exit
     Reload
     Restart
+    Adjust { level: Level, change: Change }
     Fullscreen
     Floating
     Focus { dir: Dir }
@@ -76,6 +77,8 @@ pub struct Config {
     /// Windows whose app id contains one of these start floating.
     floats: Vec<str>
     follow_pointer: bool = true
+    /// Unset leaves each touchpad as it is.
+    natural_scroll: Option<bool>
     bar: bool = true
 }
 
@@ -85,7 +88,7 @@ pub struct BadLine {
 }
 
 pub fn Config.empty() -> Config {
-    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"] }
+    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"], natural_scroll: .None }
 }
 
 pub fn Config.focused_border(c: Config) -> u32 {
@@ -184,8 +187,18 @@ pub fn parse_keysym(s: str) -> Option<u32> {
         "XF86AudioLowerVolume" => .Some(0x1008ff11),
         "XF86AudioMute" => .Some(0x1008ff12),
         "XF86AudioRaiseVolume" => .Some(0x1008ff13),
+        "XF86AudioMicMute" => .Some(0x1008ffb2),
         "XF86MonBrightnessUp" => .Some(0x1008ff02),
         "XF86MonBrightnessDown" => .Some(0x1008ff03),
+        _ => .None,
+    }
+}
+
+fn parse_change(s: str) -> Option<Change> {
+    match s {
+        "up" => .Some(.Up),
+        "down" => .Some(.Down),
+        "mute" => .Some(.Toggle),
         _ => .None,
     }
 }
@@ -198,6 +211,13 @@ fn parse_action(name: str, arg: str) -> Option<Action> {
         "exit" => .Some(.Exit),
         "reload" => .Some(.Reload),
         "restart" => .Some(.Restart),
+        "volume" => parse_change(arg).map { move c => Action.Adjust { level: .Volume, change: c } },
+        "mic" => if arg == "mute" { .Some(.Adjust { level: .Mic, change: .Toggle }) } else { .None },
+        "brightness" => match arg {
+            "up" => .Some(.Adjust { level: .Brightness, change: .Up }),
+            "down" => .Some(.Adjust { level: .Brightness, change: .Down }),
+            _ => .None,
+        },
         "fullscreen" => .Some(.Fullscreen),
         "floating" => .Some(.Floating),
         "focus" => parse_dir(arg).map { move d => Action.Focus { dir: d } },
@@ -355,6 +375,10 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
         "monitor" => {
             let .Some(m) = parse_monitor(value) else { return false }
             c.monitors.push(m)
+        }
+        "touchpad_natural_scroll" => {
+            if value != "true" && value != "false" { return false }
+            c.natural_scroll = .Some(value == "true")
         }
         "float" => {
             if value.is_empty() { return false }

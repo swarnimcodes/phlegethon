@@ -122,6 +122,12 @@ pub struct Wm {
     bars: Vec<Bar>
     shm_jobs: Vec<ShmJob>
     status: str = ""
+    /// Level changes asked for by keys, and the popup showing the last one.
+    levels: Vec<(Level, Change)>
+    osd: Option<Osd>
+    /// The bound libinput configuration global, or zero, and its devices.
+    libinput: u32 = 0
+    devices: Vec<Device>
     /// Connector names, such as `eDP-1`, by output id.
     output_names: Map<u32, str>
     /// State from before a restart, still to be applied.
@@ -159,6 +165,9 @@ pub fn Wm.open(move config: Config, manager: u32, xkb: u32, layer: u32, version:
         bars: [],
         shm_jobs: [],
         output_names: Map.new(),
+        devices: [],
+        levels: [],
+        osd: .None,
         resume: Session.none(),
     }
     wm.reset_layouts()
@@ -370,6 +379,9 @@ pub fn Wm.set_config(mut wm: Wm, move config: Config, mut out: std.bytes.Bytes) 
     wm.keys = []
     wm.config = config
     wm.reset_layouts()
+    for i in 0..wm.devices.len() {
+        wm.apply_device(i, mut out)
+    }
     for o in wm.outputs.clone() {
         wm.apply_monitor(o.id)
         wm.claim_workspace(o.id)
@@ -583,6 +595,16 @@ pub fn Wm.handle(mut wm: Wm, m: Msg, mut out: std.bytes.Bytes) {
     if object == wm.manager {
         wm.manager_event(m, mut out)
         return
+    }
+    if wm.libinput != 0 && object == wm.libinput {
+        if m.opcode == 1 { wm.devices.push(Device { id: m.uint(0) }) }
+        return
+    }
+    for i in 0..wm.devices.len() {
+        if wm.devices[i].id == object {
+            wm.device_event(i, m, mut out)
+            return
+        }
     }
     if wm.window_index(object) is .Some(i) {
         wm.window_event(i, m, mut out)

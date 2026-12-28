@@ -130,6 +130,7 @@ pub fn Wm.run(mut wm: Wm, bind: u64) {
         .Exit => wm.exiting = true,
         .Reload => wm.reload = true,
         .Restart => wm.restart = true,
+        .Adjust { level, change } => wm.levels.push((level, change)),
         .SetLayout { layout } => wm.layouts[ws] = layout,
         .NextLayout => wm.layouts[ws] = match wm.layouts[ws] {
             .Bsp => .Tall,

@@ -1,0 +1,185 @@
+/// The popup that shows a volume or brightness level: what it shows, where, and how it fades.
+/// No I/O. `main.blood` changes the level and `paint.blood` draws it.
+namespace phlegethon
+
+pub const OSD_W: i32 = 300
+pub const OSD_H: i32 = 52
+/// The gap between the popup and the bottom of the screen.
+const OSD_MARGIN: i32 = 72
+
+const FADE_IN: u64 = 90_000_000
+const HOLD: u64 = 1_300_000_000
+const FADE_OUT: u64 = 220_000_000
+/// The pause between frames while fading, in nanoseconds.
+const OSD_FRAME: u64 = 16_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Level {
+    Volume
+    Mic
+    Brightness
+}
+
+@derive(Copy, Eq, Show)
+pub enum Change {
+    Up
+    Down
+    Toggle
+}
+
+@derive(Copy, Eq, Show)
+pub struct Reading {
+    percent: u32
+    muted: bool
+}
+
+@derive(Copy)
+pub struct Osd {
+    level: Level
+    reading: Reading
+    surface: u32
+    shell: u32
+    node: u32
+    pool: u32
+    front: u32
+    back: u32
+    flip: bool = false
+    /// When the current showing began, moved back to skip the fade-in on a repeat press.
+    started: u64
+    /// Set once a manage sequence has positioned it; nothing is drawn before that.
+    placed: bool = false
+    /// The opacity on screen in hundredths, or -1 to force a redraw.
+    drawn: i32 = -1
+}
+
+/// Opacity `elapsed` nanoseconds after appearing, or `.None` once it should be gone.
+pub fn osd_alpha(elapsed: u64) -> Option<f64> {
+    if elapsed < FADE_IN { return .Some(elapsed.to_f64() / FADE_IN.to_f64()) }
+    if elapsed < FADE_IN + HOLD { return .Some(1.0) }
+    let gone = elapsed - FADE_IN - HOLD
+    if gone >= FADE_OUT { return .None }
+    .Some(1.0 - gone.to_f64() / FADE_OUT.to_f64())
+}
+
+/// `wpctl get-volume` prints `Volume: 0.88` with ` [MUTED]` after it when muted.
+pub fn parse_wpctl(text: str) -> Option<Reading> {
+    let words = text.trim().split(" ")
+    if words.len() < 2 || words[0] != "Volume:" { return .None }
+    let .Some(value) = (try std.num.parse_f64(words[1])).ok() else { return .None }
+    if value < 0.0 || value > 10.0 { return .None }
+    .Some(Reading { percent: (value * 100.0 + 0.5).to_u32(), muted: text.contains("[MUTED]") })
+}
+
+/// `brightnessctl -m` prints `device,class,value,42%,max`.
+pub fn parse_brightness(text: str) -> Option<Reading> {
+    let fields = text.trim().split(",")
+    if fields.len() < 5 { return .None }
+    let percent = fields[3].replace("%", "")
+    let .Some(value) = (try std.num.parse_u64(percent)).ok() else { return .None }
+    if value > 100 { return .None }
+    .Some(Reading { percent: value.to_u32(), muted: false })
+}
+
+/// Shows `reading`, creating the popup if it is not up.
+pub fn Wm.show_level(mut wm: Wm, level: Level, reading: Reading, now: u64, mut out: std.bytes.Bytes) {
+    if wm.compositor == 0 || wm.shm == 0 { return }
+    if wm.osd is .Some(current) {
+        let started = if now > FADE_IN { now - FADE_IN } else { 0 }
+        wm.osd = .Some(Osd { level, reading, started, drawn: -1, ..current })
+    } else {
+        wm.create_osd(level, reading, now, mut out)
+    }
+    // Position and stacking need a manage sequence.
+    send0(mut out, wm.manager, 3)
+}
+
+fn Wm.create_osd(mut wm: Wm, level: Level, reading: Reading, now: u64, mut out: std.bytes.Bytes) {
+    let surface = wm.new_id()
+    send1(mut out, wm.compositor, 0, surface)
+    // An empty input region lets clicks through to what is underneath.
+    let area = wm.new_id()
+    send1(mut out, wm.compositor, 1, area)
+    send1(mut out, surface, 5, area)
+    send0(mut out, area, 0)
+    let shell = wm.new_id()
+    send2i(mut out, wm.manager, 5, shell.to_i32(), surface.to_i32())
+    let node = wm.new_id()
+    send1(mut out, shell, 1, node)
+
+    let frame = OSD_W * OSD_H * 4
+    let pool = wm.new_id()
+    send2i(mut out, wm.shm, 0, pool.to_i32(), frame * 2)
+    wm.shm_jobs.push(.Create { pool, size: (frame * 2).to_u32().to_u64() })
+    let front = wm.new_id()
+    let back = wm.new_id()
+    for (i, id) in [(0i32, front), (1, back)] {
+        let at = begin_msg(mut out, pool, 0)
+        put_u32(mut out, id)
+        put_i32(mut out, i * frame)
+        put_i32(mut out, OSD_W)
+        put_i32(mut out, OSD_H)
+        put_i32(mut out, OSD_W * 4)
+        // ARGB8888, for the rounded corners and the fade.
+        put_u32(mut out, 0)
+        end_msg(mut out, at)
+    }
+    wm.osd = .Some(Osd { level, reading, surface, shell, node, pool, front, back, started: now })
+}
+
+/// Puts the popup above everything, near the bottom of the focused output.
+fn Wm.place_osd(mut wm: Wm, mut out: std.bytes.Bytes) {
+    let .Some(i) = wm.output_index(wm.active) else { return }
+    let o = wm.outputs[i]
+    let area = o.usable ?? o.area
+    if wm.osd is .Some(osd) {
+        send2i(mut out, osd.node, 1, area.x + (area.w - OSD_W) / 2, area.y + area.h - OSD_H - OSD_MARGIN)
+        send0(mut out, osd.node, 2)
+        wm.osd = .Some(Osd { placed: true, ..osd })
+    }
+}
+
+fn Wm.destroy_osd(mut wm: Wm, mut out: std.bytes.Bytes) {
+    if wm.osd is .Some(osd) {
+        send0(mut out, osd.front, 0)
+        send0(mut out, osd.back, 0)
+        send0(mut out, osd.pool, 1)
+        send0(mut out, osd.node, 0)
+        send0(mut out, osd.shell, 0)
+        send0(mut out, osd.surface, 0)
+        wm.shm_jobs.push(.Destroy { pool: osd.pool })
+    }
+    wm.osd = .None
+}
+
+/// Draws the frame due at `now`. Answers how long until the next one, if the popup is up.
+pub fn Wm.animate_osd(mut wm: Wm, now: u64, mut out: std.bytes.Bytes) -> Option<u64> {
+    let .Some(osd) = wm.osd else { return .None }
+    if !osd.placed { return .None }
+    let elapsed = if now > osd.started { now - osd.started } else { 0 }
+    let .Some(alpha) = osd_alpha(elapsed) else {
+        wm.destroy_osd(mut out)
+        return .None
+    }
+    let step = (alpha * 100.0).to_u32().to_i32()
+    if step != osd.drawn {
+        let frame = (OSD_W * OSD_H * 4).to_u32().to_u64()
+        let offset = if osd.flip { frame } else { 0 }
+        wm.shm_jobs.push(.PaintOsd { pool: osd.pool, offset, level: osd.level, reading: osd.reading, alpha })
+        let attach = begin_msg(mut out, osd.surface, 1)
+        put_u32(mut out, if osd.flip { osd.back } else { osd.front })
+        put_i32(mut out, 0)
+        put_i32(mut out, 0)
+        end_msg(mut out, attach)
+        let damage = begin_msg(mut out, osd.surface, 2)
+        put_i32(mut out, 0)
+        put_i32(mut out, 0)
+        put_i32(mut out, OSD_W)
+        put_i32(mut out, OSD_H)
+        end_msg(mut out, damage)
+        send0(mut out, osd.surface, 6)
+        wm.osd = .Some(Osd { flip: !osd.flip, drawn: step, ..osd })
+    }
+    // While fully shown there is nothing to do until the fade-out starts.
+    if elapsed >= FADE_IN && elapsed < FADE_IN + HOLD { return .Some(FADE_IN + HOLD - elapsed) }
+    .Some(OSD_FRAME)
+}

@@ -82,7 +82,7 @@ fn flush(fd: std.os.Fd, mut out: std.bytes.Bytes) needs { std.sys.Net } fails { 
 
 /// Carries out the bar's memory jobs, then flushes, sending new descriptors with the bytes.
 /// `pools` maps a `wl_shm_pool` id to our descriptor for its memory.
-fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.bytes.Bytes) needs { Gfx, Sys, std.sys.Net } fails { std.sys.IoError, Startup } {
+fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.bytes.Bytes) needs { Gfx, Images, Shapes, Strokes, Sys, std.sys.Net } fails { std.sys.IoError, Startup } {
     let fds: Vec<i32> = []
     let closing: Vec<i32> = []
     for job in wm.shm_jobs {
@@ -95,6 +95,9 @@ fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.byt
             }
             .Paint { pool, offset, width, ops } => if pools.lookup(pool) is .Some(memory) {
                 paint(memory, offset, width, wm.bar_height(), ops, wm.config.theme.font, wm.config.theme.mono_font)
+            },
+            .PaintOsd { pool, offset, level, reading, alpha } => if pools.lookup(pool) is .Some(memory) {
+                paint_osd(memory, offset, level, reading, alpha, wm.config.theme)
             },
             .Destroy { pool } => if pools.remove(pool) is .Some(memory) { closing.push(memory) },
         }
@@ -113,6 +116,42 @@ fn present(fd: std.os.Fd, mut wm: Wm, mut pools: Map<u32, i32>, mut out: std.byt
 
 fn two_digits(n: u8) -> str {
     if n < 10 { "0$n" } else { "$n" }
+}
+
+/// Runs a short command and returns what it printed, or nothing if it failed or hung.
+fn output_of_command(program: str, args: [str]) -> str needs { std.sys.Process, std.sys.Stdio } {
+    let command = std.sys.command(program)
+    for a in args {
+        std.sys.arg(mut command, a)
+    }
+    command.timeout_ns = 1_000_000_000
+    try {
+        std.sys.Process.run(command)?.stdout.clone()
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("phlegethon: could not run ${program}")
+            ""
+        }
+    }
+}
+
+/// Makes a volume or brightness change and reads back where it ended up.
+fn adjust(level: Level, change: Change) -> Option<Reading> needs { std.sys.Process, std.sys.Stdio } {
+    if level == .Brightness {
+        let step = if change == .Up { "5%+" } else { "5%-" }
+        // `-n` keeps the screen from going fully dark.
+        return parse_brightness(output_of_command("brightnessctl", ["-m", "-n", "set", step]))
+    }
+    let target = if level == .Mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }
+    if change == .Toggle {
+        let _ = output_of_command("wpctl", ["set-mute", target.clone(), "toggle"])
+    } else {
+        // Changing the volume also unmutes, so the change can be heard.
+        let _ = output_of_command("wpctl", ["set-mute", target.clone(), "0"])
+        let step = if change == .Up { "5%+" } else { "5%-" }
+        let _ = output_of_command("wpctl", ["set-volume", "-l", "1", target.clone(), step])
+    }
+    parse_wpctl(output_of_command("wpctl", ["get-volume", target]))
 }
 
 /// Where state is kept between restarts: one file per Wayland display.
@@ -174,7 +213,7 @@ fn socket_path() -> str needs { std.sys.Env } fails { Startup } {
 }
 
 /// Binds the globals, then handles events until river says to stop.
-fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Shapes, Strokes, Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, Startup } {
     let out = std.bytes.Bytes.new()
     let rx = std.bytes.Bytes.new()
     // wl_display.get_registry is id 2; wl_display.sync, id 3, marks the end of the globals.
@@ -187,6 +226,7 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Sys, std.sys.Clock, std.
     let layer = Global {}
     let compositor = Global {}
     let shm = Global {}
+    let libinput = Global {}
     let synced = false
     while !synced {
         receive(fd, mut rx)?
@@ -203,6 +243,7 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Sys, std.sys.Clock, std.
                 "river_layer_shell_v1" => layer = found,
                 "wl_compositor" => compositor = found,
                 "wl_shm" => shm = found,
+                "river_libinput_config_v1" => libinput = found,
                 _ => {}
             }
         }
@@ -231,11 +272,18 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Sys, std.sys.Clock, std.
         bind_global(mut out, compositor, "wl_compositor", 1, compositor_id)
         bind_global(mut out, shm, "wl_shm", 1, shm_id)
     }
+    let libinput_id: u32 = 0
+    if libinput.name != 0 {
+        libinput_id = next
+        next += 1
+        bind_global(mut out, libinput, "river_libinput_config_v1", 1, libinput_id)
+    }
     let manager_id = next
     bind_global(mut out, manager, "river_window_manager_v1", version, manager_id)
     let wm = Wm.open(load_config(), manager_id, xkb_id, layer_id, version, manager_id + 1)
     wm.compositor = compositor_id
     wm.shm = shm_id
+    wm.libinput = libinput_id
     // Read the path now: after an upgrade the link would point at the deleted old binary.
     let program = std.sys.Fs.read_link("/proc/self/exe") ?? ""
     let state = session_path()
@@ -260,6 +308,11 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Sys, std.sys.Clock, std.
             wm.set_status(status_text(), mut out)
             due = std.sys.Clock.now() + STATUS_EVERY
         }
+        for (level, change) in wm.levels {
+            if adjust(level, change) is .Some(reading) { wm.show_level(level, reading, std.sys.Clock.now(), mut out) }
+        }
+        wm.levels = []
+        let frame = wm.animate_osd(std.sys.Clock.now(), mut out)
         present(fd, mut wm, mut pools, mut out)?
         if state is .Some(path) && wm.snapshot() is .Some(now) {
             if now != saved {
@@ -290,6 +343,7 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Sys, std.sys.Clock, std.
         }
         let now = std.sys.Clock.now()
         let wait: Option<u64> = if wm.bar_on() { .Some(if due > now { due - now } else { 0 }) } else { .None }
+        if frame is .Some(soon) { wait = .Some(std.num.min(wait ?? soon, soon)) }
         if std.sys.Poll.wait(mut poller, mut events, wait)? == 0 { continue }
         receive(fd, mut rx)?
         while !wm.quit && next_msg(mut rx) is .Some(m) {
@@ -316,7 +370,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         let fd = std.sys.Unix.connect(socket_path()?)?
         defer std.sys.Net.close_quiet(move fd)
         let restarted = std.os.args().contains("--restarted")
-        provide { Gfx, Sys } { session(fd, restarted)? }
+        provide { Gfx, Images, Shapes, Strokes, Sys } { session(fd, restarted)? }
         0
     } catch {
         Startup { why } => {

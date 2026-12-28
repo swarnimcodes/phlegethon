@@ -24,6 +24,7 @@ pub enum ShmJob {
     /// New memory for `pool`, whose descriptor goes to river with the next flush.
     Create { pool: u32, size: u64 }
     Paint { pool: u32, offset: u64, width: i32, ops: Vec<DrawOp> }
+    PaintOsd { pool: u32, offset: u64, level: Level, reading: Reading, alpha: f64 }
     Destroy { pool: u32 }
 }
 

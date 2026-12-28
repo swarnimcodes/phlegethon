@@ -24,6 +24,11 @@ extern service Gfx {
     fn font_new(@ptr description: [u8]) -> u64 = "pango_font_description_from_string"
     fn font_free(font: u64) = "pango_font_description_free"
     fn unref(object: u64) = "g_object_unref"
+    fn font_options_new() -> u64 = "cairo_font_options_create"
+    fn hint_style(options: u64, style: i32) = "cairo_font_options_set_hint_style"
+    fn hint_metrics(options: u64, metrics: i32) = "cairo_font_options_set_hint_metrics"
+    fn set_font_options(context: u64, options: u64) = "cairo_set_font_options"
+    fn font_options_free(options: u64) = "cairo_font_options_destroy"
 }
 
 const RGB24: i32 = 1
@@ -44,6 +49,15 @@ fn fill_rect(context: u64, x: i32, width: i32, height: i32, color: u32) needs { 
 }
 
 /// A Pango font description from a theme setting such as `Inter 11`.
+/// Snaps glyph stems and baselines to the pixel grid. Layouts made from `context` inherit it.
+fn sharpen(context: u64) needs { Gfx } {
+    let options = Gfx.font_options_new()
+    Gfx.hint_style(options, 3)
+    Gfx.hint_metrics(options, 2)
+    Gfx.set_font_options(context, options)
+    Gfx.font_options_free(options)
+}
+
 fn load_font(description: str) -> u64 needs { Gfx } {
     let bytes = std.bytes.of_str(description)
     bytes.push(0)
@@ -72,6 +86,7 @@ fn show_at(context: u64, layout: u64, x: i32, y: i32, color: u32) needs { Gfx } 
 fn paint(memory: i32, offset: u64, width: i32, height: i32, ops: Vec<DrawOp>, ui: str, mono: str) needs { Gfx, Sys } {
     let surface = Gfx.surface_new(RGB24, width, height)
     let context = Gfx.context_new(surface)
+    sharpen(context)
     let layout = Gfx.layout_new(context)
     Gfx.layout_set_single_line(layout, 1)
     Gfx.layout_set_ellipsize(layout, ELLIPSIZE_END)
@@ -160,6 +175,7 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     let height = Launcher.height()
     let surface = Gfx.surface_new(ARGB32, width, height)
     let context = Gfx.context_new(surface)
+    sharpen(context)
 
     Images.translate(context, 0.0, (1.0 - opacity) * 10.0)
     Shapes.push_group(context)
@@ -249,4 +265,110 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     Gfx.unref(layout)
     Gfx.context_free(context)
     Gfx.surface_free(surface)
+}
+
+/// A speaker, a microphone or a sun, drawn in a 24 pixel box at `x`, `y`.
+fn draw_symbol(context: u64, level: Level, muted: bool, x: f64, y: f64, color: u32) needs { Gfx, Images, Shapes, Strokes } {
+    Images.save(context)
+    Images.translate(context, x, y)
+    set_rgba(context, color, 1.0)
+    Strokes.width(context, 2.0)
+    Strokes.cap(context, 1)
+    match level {
+        .Volume => {
+            Shapes.new_path(context)
+            Gfx.move_to(context, 3.0, 9.0)
+            Strokes.line_to(context, 7.0, 9.0)
+            Strokes.line_to(context, 12.0, 4.0)
+            Strokes.line_to(context, 12.0, 20.0)
+            Strokes.line_to(context, 7.0, 15.0)
+            Strokes.line_to(context, 3.0, 15.0)
+            Shapes.close_path(context)
+            Gfx.fill(context)
+            if !muted {
+                for radius in [4.5f64, 8.5] {
+                    Shapes.new_path(context)
+                    Shapes.arc(context, 12.5, 12.0, radius, -0.8, 0.8)
+                    Strokes.stroke(context)
+                }
+            }
+        }
+        .Mic => {
+            rounded(context, 9, 3, 6, 11, 3)
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 11.0, 6.5, 0.0, 2.0 * HALF_PI)
+            Strokes.stroke(context)
+            Gfx.move_to(context, 12.0, 17.5)
+            Strokes.line_to(context, 12.0, 21.0)
+            Strokes.stroke(context)
+        }
+        .Brightness => {
+            Shapes.new_path(context)
+            Shapes.arc(context, 12.0, 12.0, 4.5, 0.0, 4.0 * HALF_PI)
+            Gfx.fill(context)
+            // Eight rays, as start and end points around the centre.
+            let rays: Vec<f64> = [0.0, 1.0, 0.707, 0.707, 1.0, 0.0, 0.707, -0.707, 0.0, -1.0, -0.707, -0.707, -1.0, 0.0, -0.707, 0.707]
+            for i in 0..8u64 {
+                let dx = rays[i * 2]
+                let dy = rays[i * 2 + 1]
+                Gfx.move_to(context, 12.0 + dx * 7.5, 12.0 + dy * 7.5)
+                Strokes.line_to(context, 12.0 + dx * 10.0, 12.0 + dy * 10.0)
+                Strokes.stroke(context)
+            }
+        }
+    }
+    if muted {
+        Gfx.move_to(context, 3.0, 3.0)
+        Strokes.line_to(context, 21.0, 21.0)
+        Strokes.stroke(context)
+    }
+    Images.restore(context)
+}
+
+/// Draws the level popup: a pill holding a symbol, a track and the number.
+fn paint_osd(memory: i32, offset: u64, level: Level, reading: Reading, alpha: f64, theme: Theme) needs { Gfx, Images, Shapes, Strokes, Sys } {
+    let surface = Gfx.surface_new(ARGB32, OSD_W, OSD_H)
+    let context = Gfx.context_new(surface)
+    sharpen(context)
+    Shapes.push_group(context)
+    // Solid fill inside a clearly drawn one pixel edge.
+    set_rgba(context, theme.muted, 0.7)
+    rounded(context, 0, 0, OSD_W, OSD_H, OSD_H / 2)
+    set_rgba(context, theme.background, 1.0)
+    rounded(context, 1, 1, OSD_W - 2, OSD_H - 2, OSD_H / 2 - 1)
+
+    let muted = reading.muted
+    let strong = if muted { theme.muted } else { theme.text }
+    draw_symbol(context, level, muted, 20.0, 14.0, strong)
+    let track_x = 58
+    let track_w = OSD_W - track_x - 62
+    set_rgba(context, theme.surface, 1.0)
+    rounded(context, track_x, OSD_H / 2 - 4, track_w, 8, 4)
+    let filled = std.num.min(reading.percent, 100).to_i32() * track_w / 100
+    if filled > 0 {
+        set_rgba(context, if muted { theme.muted } else { theme.accent }, 1.0)
+        rounded(context, track_x, OSD_H / 2 - 4, std.num.max(filled, 8), 8, 4)
+    }
+
+    let layout = Gfx.layout_new(context)
+    let font = load_font(resized(theme.font, 2))
+    let (w, h) = set_text(layout, font, "${reading.percent}", -1)
+    show_at(context, layout, OSD_W - 20 - w, (OSD_H - h) / 2, strong >> 8)
+    Shapes.pop_group(context)
+    Shapes.paint_alpha(context, alpha)
+
+    Gfx.surface_flush(surface)
+    let size = (OSD_W * OSD_H * 4).to_u32().to_u64()
+    let _ = Sys.pwrite(memory, Gfx.surface_data(surface), size, offset.to_i64())
+    Gfx.font_free(font)
+    Gfx.unref(layout)
+    Gfx.context_free(context)
+    Gfx.surface_free(surface)
+}
+
+extern service Strokes {
+    fn width(context: u64, width: f64) = "cairo_set_line_width"
+    fn cap(context: u64, cap: i32) = "cairo_set_line_cap"
+    fn line_to(context: u64, x: f64, y: f64) = "cairo_line_to"
+    fn stroke(context: u64) = "cairo_stroke"
 }

@@ -158,6 +158,7 @@ fn Wm.render(mut wm: Wm, mut out: std.bytes.Bytes) {
             }
         }
     }
+    wm.place_osd(mut out)
 }
 
 /// Keeps scrolled-off columns from spilling onto the neighbouring monitor.
