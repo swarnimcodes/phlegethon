@@ -195,3 +195,22 @@ pub fn bluetooth_rows(on: bool, paired: str, connected: str, found: str) -> Vec<
     rows.push(action_row("Turn Bluetooth off", job("bluetoothctl", ["power", "off"], "Turning Bluetooth off…")))
     rows
 }
+
+/// The power profiles of `power-profiles-daemon`. `list` is `powerprofilesctl list` and
+/// `current` is `powerprofilesctl get`. Only what the machine offers is listed.
+pub fn power_rows(list: str, current: str) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for (name, title, glyph, level) in [("performance", "Performance", Glyph.Bolt, 0i32), ("balanced", "Balanced", .Battery, 60), ("power-saver", "Power Saver", .Battery, 25)] {
+        let offered = false
+        for line in list.split("\n") {
+            let text = line.trim().replace("* ", "")
+            if text == "$name:" { offered = true }
+        }
+        if !offered { continue }
+        let active = current.trim() == name
+        let todo = job("powerprofilesctl", ["set", name.clone()], "Switching…")
+        rows.push(Row { title: title.clone(), detail: if active { "✓" } else { "" }, icon: "", glyph: .Some(glyph), level, marked: active, act: .Do(todo) })
+    }
+    if rows.is_empty() { rows.push(Row { title: "Power profiles are not available", detail: "", icon: "", act: .Complete("") }) }
+    rows
+}

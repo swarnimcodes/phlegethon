@@ -41,3 +41,13 @@ test "media keys are recognised" {
     let c = parse_config("bind none, XF86AudioMicMute, close\nbind none, XF86MonBrightnessUp, close")?
     assert c.binds.len() == 2
 }
+
+test "tap to click is set on touchpads only" {
+    let out = std.bytes.Bytes.new()
+    let _ = with_devices("touchpad_tap true", mut out)?
+    let taps: Vec<str> = []
+    while next_msg(mut out) is .Some(m) {
+        if m.opcode == 2 { taps.push("${m.object}:${m.uint(1)}") }
+    }
+    assert taps == ["${PAD_ID}:1"]
+}

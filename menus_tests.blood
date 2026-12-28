@@ -53,3 +53,9 @@ test "the connected network is not preselected" {
     let l = Launcher.menu("Wi-Fi", wifi_rows(true, "*:90:WPA2:Home\n :40:WPA2:Other", ""))
     assert l.selected == 1
 }
+
+test "power profiles list what the machine offers and mark the current one" {
+    let list = "  performance:\n    CpuDriver:\tamd_pstate\n\n* balanced:\n    PlatformDriver:\tx\n"
+    let rows = power_rows(list, "balanced\n")
+    assert labels(rows) == ["Performance|", "Balanced|✓"]
+}

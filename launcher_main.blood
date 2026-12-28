@@ -312,13 +312,24 @@ fn under_bar() -> Placement needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 }
 
 fn menu_title(menu: str) -> str {
-    if menu == "wifi" { "Wi-Fi" } else if menu == "bluetooth" { "Bluetooth" } else { "Menu" }
+    if menu == "wifi" {
+        "Wi-Fi"
+    } else if menu == "bluetooth" {
+        "Bluetooth"
+    } else if menu == "power" {
+        "Power"
+    } else {
+        "Menu"
+    }
 }
 
 fn menu_rows(menu: str) -> Vec<Row> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } {
     // An application's menu arrives as `tray`, its bus name and its object, tab separated.
     let parts = menu.split("\t")
     if parts.len() == 3 { return tray_menu_rows(parts[1], parts[2]) }
+    if menu == "power" {
+        return power_rows(output_of_command("powerprofilesctl", ["list"]), output_of_command("powerprofilesctl", ["get"]))
+    }
     if menu == "wifi" {
         let radio = output_of_command("nmcli", ["radio", "wifi"])
         let list = output_of_command("nmcli", ["-t", "-f", "IN-USE,SIGNAL,SECURITY,SSID", "device", "wifi", "list", "--rescan", "no"])

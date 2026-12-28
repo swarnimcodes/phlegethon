@@ -16,6 +16,8 @@ layout bsp
 focus_follows_pointer true
 # Content follows your fingers. Leave commented to keep the touchpad's own setting.
 # touchpad_natural_scroll true
+# Tap to click: one finger left, two right, three middle.
+# touchpad_tap true
 # The built-in bar. Set to false to use another one.
 bar true
 # The bar's own spacing and corner rounding; 0 makes it flush or square.
@@ -25,6 +27,7 @@ bar_radius 8
 bar_click wifi phlegethon --menu wifi
 bar_click bluetooth phlegethon --menu bluetooth
 bar_click volume pavucontrol
+bar_click battery phlegethon --menu power
 # startup waybar
 # Float windows whose app id contains this. Password prompts (polkit) always do.
 # float pavucontrol

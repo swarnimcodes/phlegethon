@@ -86,6 +86,7 @@ pub struct Config {
     follow_pointer: bool = true
     /// Unset leaves each touchpad as it is.
     natural_scroll: Option<bool>
+    tap: Option<bool>
     bar: bool = true
 }
 
@@ -95,7 +96,7 @@ pub struct BadLine {
 }
 
 pub fn Config.empty() -> Config {
-    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"], natural_scroll: .None, clicks: [("wifi", "phlegethon --menu wifi"), ("bluetooth", "phlegethon --menu bluetooth"), ("volume", "pavucontrol")] }
+    Config { binds: [], startup: [], workspace_layouts: Map.new(), monitors: [], workspace_outputs: Map.new(), border_focused: .None, border_unfocused: .None, theme: Theme {}, floats: ["polkit"], natural_scroll: .None, tap: .None, clicks: [("wifi", "phlegethon --menu wifi"), ("bluetooth", "phlegethon --menu bluetooth"), ("volume", "pavucontrol"), ("battery", "phlegethon --menu power")] }
 }
 
 pub fn Config.focused_border(c: Config) -> u32 {
@@ -407,6 +408,10 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
         "touchpad_natural_scroll" => {
             if value != "true" && value != "false" { return false }
             c.natural_scroll = .Some(value == "true")
+        }
+        "touchpad_tap" => {
+            if value != "true" && value != "false" { return false }
+            c.tap = .Some(value == "true")
         }
         "float" => {
             if value.is_empty() { return false }

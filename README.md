@@ -19,7 +19,9 @@ beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon fo
 - Plain-text config, reloadable in place
 - Volume and brightness keys with an on-screen level popup (through `wpctl` and `brightnessctl`)
 - A popup when the charger is plugged in or out
-- Touchpad scroll direction
+- Applications follow the dark preference, GTK theme and fonts, through the settings portal
+- Power profiles from the battery icon (through `power-profiles-daemon`)
+- Touchpad scroll direction and tap to click; mouse settings are left alone
 - Restarts in place: windows, layouts and workspaces stay as they were
 
 ## Build
@@ -154,4 +156,4 @@ Only `main.blood` and `system.blood` do I/O, so the tests drive the window manag
 - Interactive resize always drags the bottom-right corner
 - Multiple monitors have only been tested in a nested river, not on real hardware
 - No setup screen for a new monitor; edit the config
-- The only input setting is touchpad scroll direction
+- The only input settings are touchpad scroll direction and tap to click

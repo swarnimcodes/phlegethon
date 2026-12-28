@@ -1,6 +1,10 @@
 /// Connects to river and shuttles bytes between the socket and the model.
 namespace phlegethon
 
+/// Hands the display to the user's services. Does nothing if they already have another live one.
+/// `$$` is a literal dollar.
+const SHARE_DISPLAY: str = "old=$$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p'); [ -n \"$$old\" ] && [ \"$$old\" != \"$$WAYLAND_DISPLAY\" ] && [ -S \"$$XDG_RUNTIME_DIR/$$old\" ] && exit 0; dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; systemctl --user reset-failed 'xdg-desktop-portal*'; systemctl --user try-restart xdg-desktop-portal-gtk.service xdg-desktop-portal.service"
+
 /// How often the bar's clock and battery are read, in nanoseconds.
 const STATUS_EVERY: u64 = 3_000_000_000
 
@@ -369,7 +373,12 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Pixels, Shapes, 
         wm.resume = parse_session(std.sys.Fs.read_text(path) ?? "")
     }
     let saved = ""
-    if !restarted { wm.startup = wm.config.startup.clone() }
+    // Services such as the settings portal, which tells applications the theme, fail until
+    // they know where the display is. A nested river must not take over the session's.
+    if !restarted {
+        spawn(SHARE_DISPLAY)
+        wm.startup = wm.config.startup.clone()
+    }
 
     // Waiting with a timeout keeps the bar's clock running while river is quiet.
     let poller = std.sys.Poll.open()?
@@ -500,7 +509,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             if which == "tray" {
                 if i + 2 >= arguments.len() { return 2 }
                 which = "tray\t${arguments[i + 1]}\t${arguments[i + 2]}"
-            } else if which != "wifi" && which != "bluetooth" {
+            } else if which != "wifi" && which != "bluetooth" && which != "power" {
                 return 2
             }
             provide { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
