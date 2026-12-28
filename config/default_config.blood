@@ -16,6 +16,8 @@ layout bsp
 focus_follows_pointer true
 # Content follows your fingers. Leave commented to keep the touchpad's own setting.
 # touchpad_natural_scroll true
+# Notification popups. `false` leaves them to another daemon, such as mako, from the next login.
+# notifications false
 # Tap to click: one finger left, two right, three middle.
 # touchpad_tap true
 # The built-in bar. Set to false to use another one.

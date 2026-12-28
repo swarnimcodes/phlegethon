@@ -20,6 +20,7 @@ beyond Blood's standard library are Cairo and Pango for drawing and xkbcommon fo
 - Volume and brightness keys with an on-screen level popup (through `wpctl` and `brightnessctl`)
 - A popup when the charger is plugged in or out
 - Applications follow the dark preference, GTK theme and fonts, through the settings portal
+- Notification popups in your theme, with images, buttons, progress bars and replacement; `notifications false` leaves them to another daemon
 - Power profiles from the battery icon (through `power-profiles-daemon`)
 - Touchpad scroll direction and tap to click; mouse settings are left alone
 - Restarts in place: windows, layouts and workspaces stay as they were
@@ -132,6 +133,7 @@ second.
 | `wayland/` | Wayland message encoding and the libc calls |
 | `bar/` | what the bar shows, pointer handling, the volume and charger popup |
 | `launcher/` | the launcher, calculator, commands and dropdowns |
+| `notify/` | the notification daemon |
 | `tray/` | D-Bus, the system tray and application menus |
 | `config/` | config parser, built-in config and theme |
 | `draw/` | drawing with Cairo and Pango, icons |
@@ -140,6 +142,8 @@ The window manager's logic is kept apart from its I/O, so the tests drive it wit
 
 ## Not done
 
+- No notification history or do-not-disturb; clicking a notification does not raise its application
+- JPEG images in notifications are not shown
 - No IPC, window rules, animations or pinned windows
 - The bar is drawn at scale 1
 - Interactive resize always drags the bottom-right corner

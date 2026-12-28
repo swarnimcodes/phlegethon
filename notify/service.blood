@@ -1,0 +1,300 @@
+/// `phlegethon --notify`: the notification daemon's I/O. It is a D-Bus service and a Wayland
+/// client of its own, so that a program sending something odd cannot take the window manager down.
+namespace phlegethon
+
+// Client object ids, in the order the objects are created.
+const N_REGISTRY: u32 = 2
+const N_SYNC: u32 = 3
+const N_COMPOSITOR: u32 = 4
+const N_SHM: u32 = 5
+const N_LAYER_SHELL: u32 = 6
+const N_SEAT: u32 = 7
+const N_CURSORS: u32 = 8
+const N_SURFACE: u32 = 9
+const N_LAYER_SURFACE: u32 = 10
+const N_POOL: u32 = 11
+/// Two buffers, at 12 and 13.
+const N_BUFFER: u32 = 12
+const N_REGION: u32 = 14
+const N_POINTER: u32 = 15
+const N_CURSOR: u32 = 16
+
+/// How often to check whether this process should still be here.
+const IDLE_CHECK: u64 = 5_000_000_000
+
+struct Screen {
+    /// The layer surface has a role and size; then river has accepted them.
+    asked: bool = false
+    ready: bool = false
+    flip: bool = false
+    pointer: bool = false
+    x: i32 = 0
+    y: i32 = 0
+    /// When the pointer came to rest on the cards, or zero.
+    hovering: u64 = 0
+    enter: u32 = 0
+    cards: Vec<Card>
+    /// The compositor closed the surface, and how many of its two ids are still to be freed.
+    lost: bool = false
+    freeing: u32 = 0
+}
+
+fn request(mut out: std.bytes.Bytes, object: u32, opcode: u32, args: [u32]) {
+    let at = begin_msg(mut out, object, opcode)
+    for a in args {
+        put_u32(mut out, a)
+    }
+    end_msg(mut out, at)
+}
+
+/// Gives the surface its place under the right end of the bar, and waits to be configured.
+fn create_surface(mut out: std.bytes.Bytes) {
+    send1(mut out, N_COMPOSITOR, 0, N_SURFACE)
+    let at = begin_msg(mut out, N_LAYER_SHELL, 0)
+    put_u32(mut out, N_LAYER_SURFACE)
+    put_u32(mut out, N_SURFACE)
+    put_u32(mut out, 0)
+    // The top layer: above windows, below a lock screen.
+    put_u32(mut out, 2)
+    put_str(mut out, "notifications")
+    end_msg(mut out, at)
+}
+
+fn show_surface(mut out: std.bytes.Bytes, config: Config) {
+    let top = config.bar_gap + bar_height_for(config.theme) + 8 - CARD_SHADOW
+    let right = config.bar_gap - CARD_SHADOW
+    send2i(mut out, N_LAYER_SURFACE, 0, NOTICE_W, NOTICE_H)
+    // Anchored top and right, ignoring what others reserve.
+    send1(mut out, N_LAYER_SURFACE, 1, 1 | 8)
+    send1(mut out, N_LAYER_SURFACE, 2, 0xffffffff)
+    request(mut out, N_LAYER_SURFACE, 3, [top.to_u32(), right.to_u32(), 0, 0])
+    send0(mut out, N_SURFACE, 6)
+}
+
+fn attach(mut out: std.bytes.Bytes, buffer: u32, cards: Vec<Card>) {
+    // Only the cards take clicks.
+    request(mut out, N_REGION, 2, [0, 0, NOTICE_W.to_u32(), NOTICE_H.to_u32()])
+    for card in cards {
+        request(mut out, N_REGION, 1, [card.x.to_u32(), card.y.to_u32(), card.w.to_u32(), card.h.to_u32()])
+    }
+    send1(mut out, N_SURFACE, 5, N_REGION)
+    request(mut out, N_SURFACE, 1, [buffer, 0, 0])
+    request(mut out, N_SURFACE, 2, [0, 0, NOTICE_W.to_u32(), NOTICE_H.to_u32()])
+    send0(mut out, N_SURFACE, 6)
+}
+
+/// Binds what is needed, creates the surface and the buffers, and answers the buffers' memory.
+fn open_screen(fd: std.os.Fd, mut rx: std.bytes.Bytes, mut out: std.bytes.Bytes) -> i32 needs { Sys, std.sys.Net } fails { std.sys.IoError, Startup } {
+    send1(mut out, 1, 1, N_REGISTRY)
+    send1(mut out, 1, 0, N_SYNC)
+    flush(fd, mut out)?
+    let found = Map<str, Global>.new()
+    let synced = false
+    while !synced {
+        receive(fd, mut rx)?
+        while !synced && next_msg(mut rx) is .Some(m) {
+            if m.object == N_SYNC { synced = true }
+            if m.object != N_REGISTRY || m.opcode != 0 { continue }
+            let word = 2 + (m.uint(1).to_u64() + 3) / 4
+            found.insert(m.text(1), Global { name: m.uint(0), version: m.uint(word) })
+        }
+    }
+    for (interface, version, id) in [("wl_compositor", 1u32, N_COMPOSITOR), ("wl_shm", 1, N_SHM), ("zwlr_layer_shell_v1", 1, N_LAYER_SHELL), ("wl_seat", 5, N_SEAT), ("wp_cursor_shape_manager_v1", 1, N_CURSORS)] {
+        let .Some(global) = found.get_cloned(interface.clone()) else {
+            fail Startup { why: "the compositor lacks $interface" }
+        }
+        bind_global(mut out, global, interface, std.num.min(global.version, version), id)
+    }
+    create_surface(mut out)
+    let frame = NOTICE_W * NOTICE_H * 4
+    let memory = shared_memory((frame * 2).to_u32().to_u64())
+    if memory < 0 { fail Startup { why: "cannot create shared memory" } }
+    send2i(mut out, N_SHM, 0, N_POOL.to_i32(), frame * 2)
+    for i in 0..2u32 {
+        request(mut out, N_POOL, 0, [N_BUFFER + i, i * frame.to_u32(), NOTICE_W.to_u32(), NOTICE_H.to_u32(), (NOTICE_W * 4).to_u32(), 0])
+    }
+    send1(mut out, N_COMPOSITOR, 1, N_REGION)
+    let sent = send_with_fds(fd.borrow().raw_fd(), out.view_of(), [memory])
+    if sent < 0 { fail Startup { why: "cannot send shared memory" } }
+    out.consume(sent.to_u64())
+    flush(fd, mut out)?
+    memory
+}
+
+/// One event from the compositor. What the user did goes to `d`, whose replies go to `bus`.
+fn screen_event(mut s: Screen, mut d: Daemon, m: Msg, mut out: std.bytes.Bytes, mut bus: std.bytes.Bytes) needs { std.sys.Clock } fails { Startup } {
+    if m.object == 1 && m.opcode == 0 { fail Startup { why: "protocol error: ${m.text(2)}" } }
+    // wl_display.delete_id: a closed surface's ids can be used again once both are freed.
+    if m.object == 1 && m.opcode == 1 && (m.uint(0) == N_SURFACE || m.uint(0) == N_LAYER_SURFACE) {
+        if s.freeing > 0 { s.freeing -= 1 }
+        return
+    }
+    if m.object == N_LAYER_SURFACE {
+        if m.opcode == 0 {
+            send1(mut out, N_LAYER_SURFACE, 6, m.uint(0))
+            s.ready = true
+            d.changed = true
+        } else if !s.lost {
+            // Its monitor was unplugged, or the window manager is restarting. The next
+            // notification makes a new one.
+            send0(mut out, N_LAYER_SURFACE, 7)
+            send0(mut out, N_SURFACE, 0)
+            s.lost = true
+            s.freeing = 2
+            s.asked = false
+            s.ready = false
+            s.release(mut d)
+            s.cards = []
+            d.changed = false
+        }
+    } else if m.object == N_SEAT && m.opcode == 0 && m.uint(0) & 1 != 0 && !s.pointer {
+        s.pointer = true
+        send1(mut out, N_SEAT, 0, N_POINTER)
+        request(mut out, N_CURSORS, 1, [N_CURSOR, N_POINTER])
+    } else if m.object == N_POINTER {
+        // Coordinates are 24.8 fixed point.
+        if m.opcode == 0 {
+            s.enter = m.uint(0)
+            s.x = m.int(2) / 256
+            s.y = m.int(3) / 256
+            s.hovering = std.sys.Clock.now()
+        } else if m.opcode == 1 {
+            s.release(mut d)
+        } else if m.opcode == 2 {
+            s.x = m.int(1) / 256
+            s.y = m.int(2) / 256
+        } else if m.opcode == 3 && m.uint(3) == 1 {
+            let button = m.uint(2)
+            if button == BUTTON_MIDDLE {
+                d.close_all(mut bus)
+                return
+            }
+            match touch_at(s.cards, s.x, s.y) {
+                .Nothing => {}
+                .Body { id, opens } => if button == BUTTON_LEFT && opens {
+                    d.invoke(id, "default", mut bus)
+                } else {
+                    d.close(id, DISMISSED, mut bus)
+                },
+                .Pressed { id, key } => if button == BUTTON_LEFT {
+                    d.invoke(id, key, mut bus)
+                } else {
+                    d.close(id, DISMISSED, mut bus)
+                },
+            }
+        }
+        if (m.opcode == 0 || m.opcode == 2) && s.enter != 0 {
+            let hand = !(touch_at(s.cards, s.x, s.y) is .Nothing)
+            request(mut out, N_CURSOR, 1, [s.enter, if hand { 4 } else { 1 }])
+        }
+    }
+}
+
+/// The pointer has left, or the cards have gone from under it.
+fn Screen.release(mut s: Screen, mut d: Daemon) needs { std.sys.Clock } {
+    if s.hovering == 0 { return }
+    d.postpone(std.sys.Clock.now() - s.hovering)
+    s.hovering = 0
+}
+
+/// Serves until the bus or the display goes away, the config turns notifications off, or this
+/// program is replaced by a newer build.
+fn serve_notices(bus_fd: std.os.Fd, fd: std.os.Fd, display: str) needs { Gfx, Images, Pixels, Shapes, Sys, Wrap, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { std.sys.IoError, Startup } {
+    let rx = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let memory = open_screen(fd, mut rx, mut out)?
+
+    authenticate(bus_fd)?
+    let d = Daemon.new()
+    let bus = std.bytes.Bytes.new()
+    let bus_rx = std.bytes.Bytes.new()
+    d.start(mut bus)
+    flush(bus_fd, mut bus)?
+
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, bus_fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let s = Screen { cards: [] }
+    let icons: Map<str, u64> = Map.new()
+    let dirs = data_dirs()
+    let frame = (NOTICE_W * NOTICE_H * 4).to_u32().to_u64()
+    loop {
+        let next = d.tick(std.sys.Clock.now(), mut bus)
+        if d.changed {
+            if d.notices.is_empty() {
+                if s.asked {
+                    // Without a buffer the surface is gone, and lets fullscreen windows be.
+                    request(mut out, N_SURFACE, 1, [0, 0, 0])
+                    send0(mut out, N_SURFACE, 6)
+                    s.asked = false
+                    s.ready = false
+                    s.release(mut d)
+                    s.cards = []
+                }
+                d.changed = false
+            } else if !s.asked && s.freeing == 0 {
+                if s.lost {
+                    create_surface(mut out)
+                    s.lost = false
+                }
+                show_surface(mut out, load_config())
+                s.asked = true
+            } else if s.ready {
+                let offset = if s.flip { frame } else { 0 }
+                s.cards = paint_notices(memory, offset, d.visible(), load_theme(), mut icons, dirs)
+                attach(mut out, N_BUFFER + if s.flip { 1 } else { 0 }, s.cards)
+                s.flip = !s.flip
+                d.changed = false
+            }
+        }
+        flush(fd, mut out)?
+        flush(bus_fd, mut bus)?
+
+        let now = std.sys.Clock.now()
+        let wait = if s.hovering == 0 && next is .Some(t) { std.num.min(if t > now { t - now } else { 0 }, IDLE_CHECK) } else { IDLE_CHECK }
+        if std.sys.Poll.wait(mut poller, mut events, .Some(wait))? == 0 {
+            // The session bus can outlive a login, and a daemon left behind would swallow the
+            // next session's notifications.
+            if !display.is_empty() && !(std.sys.Fs.exists(display) ?? true) { break }
+            if (std.sys.Fs.read_link("/proc/self/exe") ?? "").ends_with(" (deleted)") { break }
+            if wait == IDLE_CHECK && !load_config().notifications { break }
+            continue
+        }
+        for event in events {
+            if event.token.raw == 1 {
+                receive(bus_fd, mut bus_rx)?
+                while next_bus_msg(mut bus_rx) is .Some(m) {
+                    d.handle(m, mut bus)
+                }
+            } else {
+                receive(fd, mut rx)?
+                while next_msg(mut rx) is .Some(m) {
+                    screen_event(mut s, mut d, m, mut out, mut bus)?
+                }
+            }
+        }
+    }
+    let _ = Sys.close(memory)
+}
+
+fn run_notify() needs { Gfx, Images, Pixels, Shapes, Sys, Wrap, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
+    if !load_config().notifications { return }
+    let .Some(path) = runtime_path("notify") else { return }
+    // A daemon being replaced holds the lock for a few seconds more.
+    let deadline = std.sys.Clock.now() + 12_000_000_000
+    loop {
+        if std.sys.Fs.try_lock_path("$path.lock")? is .Some(lock) {
+            defer std.sys.Fs.Lock.release(move lock)
+            let bus_fd = std.sys.Unix.connect(bus_path())?
+            defer std.sys.Net.close_quiet(move bus_fd)
+            let socket = socket_path()?
+            let fd = std.sys.Unix.connect(socket)?
+            defer std.sys.Net.close_quiet(move fd)
+            serve_notices(bus_fd, fd, socket)?
+            return
+        }
+        if std.sys.Clock.now() > deadline { return }
+        std.sys.Clock.sleep(std.time.nanos(500_000_000))
+    }
+}

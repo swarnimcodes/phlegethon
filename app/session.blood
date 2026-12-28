@@ -220,6 +220,11 @@ fn session(fd: std.os.Fd, restarted: bool) needs { Gfx, Images, Pixels, Shapes, 
         let quoted = shell_quote(program)
         spawn("$quoted --tray")
     }
+    // It draws a layer surface, so like the startup programs it waits for river's first reply.
+    if wm.config.notifications && !program.is_empty() {
+        let quoted = shell_quote(program)
+        wm.startup.push("$quoted --notify")
+    }
     let tray_list = runtime_path("tray")
     let tray_seen = ""
     let due: u64 = 0

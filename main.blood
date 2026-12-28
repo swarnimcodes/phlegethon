@@ -28,6 +28,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             provide { Gfx, Images, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher(which)? }
             return 0
         }
+        if std.os.args().contains("--notify") {
+            provide { Gfx, Images, Pixels, Shapes, Sys, Wrap } { run_notify()? }
+            return 0
+        }
         if std.os.args().contains("--tray") {
             run_tray()?
             return 0

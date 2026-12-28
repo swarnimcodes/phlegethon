@@ -30,13 +30,14 @@ All files are in the one `phlegethon` namespace; folders only group them, so mov
 | `wayland/` | wire encoding and the libc calls |
 | `bar/` | bar contents, status modules, pointer, popup timing |
 | `launcher/` | the launcher and dropdowns, both their pure parts and their I/O |
+| `notify/` | the notification daemon: its rules and cards (pure), and its process |
 | `tray/` | D-Bus and the system tray |
 | `config/` | config parsing, theme, built-in defaults |
 | `draw/` | Cairo and Pango drawing, icons |
 
 ## Architecture
 
-The core is a state machine from river's events to request bytes, with I/O kept in `main.blood`, `app/`, `wayland/system.blood`, `draw/`, `tray/service.blood` and `launcher/{client,storage,menu_io}.blood`:
+The core is a state machine from river's events to request bytes, with I/O kept in `main.blood`, `app/`, `wayland/system.blood`, `draw/`, `tray/service.blood`, `notify/service.blood` and `launcher/{client,storage,menu_io}.blood`:
 
 1. `app/session.blood` binds the globals, then loops: flush `out`, run queued `spawns` and `reload`, receive, `next_msg`, `Wm.handle(m, mut out)`.
 2. `Wm.handle` (`wm/events.blood`) dispatches on the object id (display, manager, window, output, seat, layer object, then key or pointer binding) and then on the opcode. Side effects are never performed here: they are left in `wm.spawns`, `wm.reload`, `wm.quit` and `wm.error`.
@@ -67,6 +68,10 @@ To check it visually, run `river -c <script that execs ./phlegethon>` inside a s
 `phlegethon --tray` is a separate process that owns `org.kde.StatusNotifierWatcher`, speaking D-Bus itself (`tray/dbus.blood`, pure; `tray/tray.blood`, the state machine). It writes the icons to `phlegethon-<display>.tray`, which the window manager reads. Test it in a nested river under `dbus-run-session`, and stop the processes it leaves behind.
 
 The window manager binds `wl_seat` only for hovering, scrolling and tray clicks on the bar (`bar/pointer.blood`); other bar clicks come from river's `shell_surface_interaction`.
+
+### Notifications
+
+`phlegethon --notify` is a separate process serving `org.freedesktop.Notifications`: `notify/notice.blood` holds the rules, `notify/card.blood` cleans text and images and hit-tests, `draw/paint_notice.blood` draws one fixed-size layer surface whose input region is the cards. The window manager queues it in `wm.startup`, because a layer surface made before river's first reply is closed. Test it in a nested river under `dbus-run-session`, never on the session bus, and stop only processes by id: a name pattern such as `phlegethon --restarted` also matches the running session.
 
 ### Model
 

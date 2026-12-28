@@ -1,0 +1,207 @@
+/// What goes on a notification card: its text, its image and what a click lands on. No I/O.
+namespace phlegethon
+
+/// The largest image accepted, per side.
+const IMAGE_MAX: u64 = 1024
+
+/// The character an entity such as `amp` or `#8230` stands for.
+fn entity(name: str) -> Option<str> {
+    let known = match name {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        "nbsp" => " ",
+        _ => "",
+    }
+    if !known.is_empty() { return .Some(known) }
+    if !name.starts_with("#") { return .None }
+    let digits: str = name[1..]
+    let .Some(code) = (try std.num.parse_u64(digits)).ok() else { return .None }
+    if code < 32 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) { return .None }
+    let bytes: Vec<u8> = []
+    if code < 0x80 {
+        bytes.push(code.to_u8())
+    } else if code < 0x800 {
+        bytes.push((0xc0 | (code >> 6)).to_u8())
+        bytes.push((0x80 | (code & 63)).to_u8())
+    } else if code < 0x10000 {
+        bytes.push((0xe0 | (code >> 12)).to_u8())
+        bytes.push((0x80 | ((code >> 6) & 63)).to_u8())
+        bytes.push((0x80 | (code & 63)).to_u8())
+    } else {
+        bytes.push((0xf0 | (code >> 18)).to_u8())
+        bytes.push((0x80 | ((code >> 12) & 63)).to_u8())
+        bytes.push((0x80 | ((code >> 6) & 63)).to_u8())
+        bytes.push((0x80 | (code & 63)).to_u8())
+    }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+/// Whether what follows a `<` is one of the specification's tags.
+fn is_tag(inside: str) -> bool {
+    let name: str = if inside.starts_with("/") { inside[1..] } else { inside[0..] }
+    for tag in ["b", "i", "u", "a", "img", "br"] {
+        if name == tag || name.starts_with("$tag ") || name == "$tag/" { return true }
+    }
+    false
+}
+
+/// Plain text of at most `limit` bytes: markup removed and entities read when `markup` is set,
+/// and control characters turned into spaces. Line breaks are kept only in markup text.
+pub fn clean_text(text: str, limit: u64, markup: bool) -> str {
+    // Cut first: there is no need to read a megabyte to keep a few lines.
+    let take = std.num.min(text.len(), limit * 4)
+    let end = text.floor_char_boundary(take)
+    let source: str = text[0..end]
+    let out = ""
+    let i: u64 = 0
+    while i < source.len() {
+        let rest: str = source[i..]
+        if markup && rest.starts_with("<") {
+            if (try rest.find(">")).ok() is .Some(close) {
+                let inside: str = rest[1..close]
+                if is_tag(inside) {
+                    if inside.starts_with("br") { out.push("\n") }
+                    i += close + 1
+                    continue
+                }
+            }
+        }
+        if markup && rest.starts_with("&") {
+            if (try rest.find(";")).ok() is .Some(close) {
+                if close <= 8 {
+                    let name: str = rest[1..close]
+                    if entity(name) is .Some(found) {
+                        out.push(found)
+                        i += close + 1
+                        continue
+                    }
+                }
+            }
+        }
+        let byte = source.byte(i)
+        if byte < 32 {
+            out.push(if byte == '\n' && markup { "\n" } else { " " })
+            i += 1
+            continue
+        }
+        let width: u64 = if byte < 0x80 { 1 } else if byte < 0xe0 { 2 } else if byte < 0xf0 { 3 } else { 4 }
+        let next = std.num.min(i + width, source.len())
+        let one: str = source[i..next]
+        out.push(one)
+        i = next
+    }
+    let trimmed = out.trim()
+    let keep = trimmed.floor_char_boundary(std.num.min(trimmed.len(), limit))
+    let kept: str = trimmed[0..keep]
+    kept.clone()
+}
+
+/// A path from a `file://` address, or the text unchanged.
+pub fn picture_path(picture: str) -> str {
+    if !picture.starts_with("file://") { return picture.clone() }
+    let bytes: Vec<u8> = []
+    let i: u64 = 7
+    while i < picture.len() {
+        if picture.byte(i) == '%' && i + 2 < picture.len() {
+            let high = hex_digit(picture.byte(i + 1))
+            let low = hex_digit(picture.byte(i + 2))
+            if high is .Some(h) {
+                if low is .Some(l) {
+                    bytes.push(h * 16 + l)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        bytes.push(picture.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+pub struct Image {
+    pixels: Vec<u8>
+    width: u32
+    height: u32
+}
+
+/// The `image-data` hint, `(iiibiiay)`: width, height, row length, alpha, bits, channels and the
+/// bytes in RGB or RGBA order. Anything inconsistent is refused.
+pub fn read_image(v: Val) -> Option<Image> {
+    let .List(parts) = v else { return .None }
+    if parts.len() != 7 { return .None }
+    let width = parts[0].number()
+    let height = parts[1].number()
+    let stride = parts[2].number()
+    let alpha = parts[3].number() != 0
+    let bits = parts[4].number()
+    let channels = parts[5].number()
+    let .Blob(data) = parts[6] else { return .None }
+    if width == 0 || height == 0 || width > IMAGE_MAX || height > IMAGE_MAX { return .None }
+    if bits != 8 || (channels != 3 && channels != 4) || stride < width * channels || stride > IMAGE_MAX * 8 { return .None }
+    if data.len() < stride * (height - 1) + width * channels { return .None }
+    let pixels: Vec<u8> = []
+    for y in 0..height {
+        for x in 0..width {
+            let at = y * stride + x * channels
+            let a: u32 = if alpha && channels == 4 { data[at + 3].to_u32() } else { 255 }
+            // Cairo wants blue first, with each colour already scaled by the alpha.
+            for c in [2u64, 1, 0] {
+                pixels.push((data[at + c].to_u32() * a / 255).to_u8())
+            }
+            pixels.push(a.to_u8())
+        }
+    }
+    .Some(Image { pixels, width: width.to_u32(), height: height.to_u32() })
+}
+
+/// A button as drawn, within its card.
+pub struct Button {
+    key: str
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+}
+
+/// Where one card was drawn on the surface.
+pub struct Card {
+    id: u32
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+    opens: bool
+    buttons: Vec<Button>
+}
+
+pub enum Touch {
+    Nothing
+    Body { id: u32, opens: bool }
+    Pressed { id: u32, key: str }
+}
+
+fn within(x: i32, y: i32, left: i32, top: i32, w: i32, h: i32) -> bool {
+    x >= left && x < left + w && y >= top && y < top + h
+}
+
+pub fn touch_at(cards: Vec<Card>, x: i32, y: i32) -> Touch {
+    for card in cards {
+        if !within(x, y, card.x, card.y, card.w, card.h) { continue }
+        for button in card.buttons {
+            if within(x, y, button.x, button.y, button.w, button.h) { return .Pressed { id: card.id, key: button.key.clone() } }
+        }
+        return .Body { id: card.id, opens: card.opens }
+    }
+    .Nothing
+}

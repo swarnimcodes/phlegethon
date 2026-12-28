@@ -1,0 +1,298 @@
+/// The notification service of the Desktop Notifications Specification: what has arrived, what is
+/// showing and when it goes away. No I/O.
+namespace phlegethon
+
+const NOTIFY_NAME: str = "org.freedesktop.Notifications"
+const NOTIFY_PATH: str = "/org/freedesktop/Notifications"
+
+/// How many cards are on screen at once; the rest wait their turn.
+pub const MAX_SHOWN: u64 = 4
+/// How many are kept at all. A program in a loop must not fill the memory.
+pub const MAX_KEPT: u64 = 50
+
+/// What programs that ask are told, so that they send arguments of the right types.
+const DESCRIPTION: str = r#"<node><interface name="org.freedesktop.Notifications">
+<method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/></method>
+<method name="CloseNotification"><arg type="u" direction="in"/></method>
+<method name="GetCapabilities"><arg type="as" direction="out"/></method>
+<method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/></method>
+<signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
+<signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
+</interface></node>"#
+
+const LOW_FOR: u64 = 4_000_000_000
+const NORMAL_FOR: u64 = 6_000_000_000
+
+/// Why a notification closed, as the specification numbers it.
+pub const EXPIRED: u32 = 1
+pub const DISMISSED: u32 = 2
+pub const WITHDRAWN: u32 = 3
+pub const DROPPED: u32 = 4
+
+/// A button on a notification.
+pub struct Choice {
+    key: str
+    label: str
+}
+
+pub struct Notice {
+    id: u32
+    app: str = ""
+    summary: str = ""
+    body: str = ""
+    /// An icon name, a path or a `file://` address. Used when there are no `pixels`.
+    picture: str = ""
+    /// Premultiplied ARGB pixels in memory order, for applications that send an image.
+    pixels: Vec<u8>
+    width: u32 = 0
+    height: u32 = 0
+    choices: Vec<Choice>
+    /// Clicking the card itself does something.
+    opens: bool = false
+    /// 0 low, 1 normal, 2 critical.
+    urgency: u64 = 1
+    /// From 0 to 100, or negative for no bar.
+    progress: i32 = -1
+    /// A later notification with the same tag takes this one's place.
+    tag: str = ""
+    /// Stays after a button is pressed.
+    resident: bool = false
+    /// How long it stays on screen in nanoseconds, or zero to wait for the user.
+    lasts: u64 = 0
+    /// When it goes, or zero while it has not been shown.
+    deadline: u64 = 0
+}
+
+pub struct Daemon {
+    /// Oldest first.
+    notices: Vec<Notice>
+    next_id: u32 = 0
+    serial: u32 = 0
+    /// Set when the screen no longer matches.
+    changed: bool = false
+}
+
+pub fn Daemon.new() -> Daemon { Daemon { notices: [] } }
+
+fn Daemon.send(mut d: Daemon, move m: BusMsg, mut out: std.bytes.Bytes) {
+    d.serial += 1
+    m.serial = d.serial
+    let bytes = m.bytes()
+    for i in 0..bytes.len() {
+        out.push_byte(bytes.view_of()[i])
+    }
+}
+
+/// Says hello and asks for the notification name, queueing behind a daemon that already has it.
+pub fn Daemon.start(mut d: Daemon, mut out: std.bytes.Bytes) {
+    d.send(method(BUS, "/org/freedesktop/DBus", BUS, "Hello", "", []), mut out)
+    d.send(method(BUS, "/org/freedesktop/DBus", BUS, "RequestName", "su", [.Text(NOTIFY_NAME), .Num(0)]), mut out)
+}
+
+fn Daemon.reply(mut d: Daemon, to: BusMsg, signature: str, move body: Vec<Val>, mut out: std.bytes.Bytes) {
+    let m = BusMsg { kind: RETURN, reply_serial: to.serial, destination: to.sender.clone(), signature: signature.clone(), body }
+    d.send(m, mut out)
+}
+
+fn Daemon.signal(mut d: Daemon, member: str, signature: str, move body: Vec<Val>, mut out: std.bytes.Bytes) {
+    let m = BusMsg { kind: SIGNAL, path: NOTIFY_PATH, interface: NOTIFY_NAME, member: member.clone(), signature: signature.clone(), body }
+    d.send(m, mut out)
+}
+
+fn Daemon.index_of(d: Daemon, id: u32) -> Option<u64> {
+    for i in 0..d.notices.len() {
+        if d.notices[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Daemon.close(mut d: Daemon, id: u32, reason: u32, mut out: std.bytes.Bytes) {
+    if d.index_of(id).is_none() { return }
+    d.notices.retain { n => n.id != id }
+    d.changed = true
+    d.signal("NotificationClosed", "uu", [.Num(id.to_u64()), .Num(reason.to_u64())], mut out)
+}
+
+pub fn Daemon.close_all(mut d: Daemon, mut out: std.bytes.Bytes) {
+    while !d.notices.is_empty() {
+        d.close(d.notices[0].id, DISMISSED, mut out)
+    }
+}
+
+/// The user chose `key`, one of the buttons or `default` for the card itself.
+pub fn Daemon.invoke(mut d: Daemon, id: u32, key: str, mut out: std.bytes.Bytes) {
+    let .Some(at) = d.index_of(id) else { return }
+    let resident = d.notices[at].resident
+    d.signal("ActionInvoked", "us", [.Num(id.to_u64()), .Text(key.clone())], mut out)
+    if !resident { d.close(id, DISMISSED, mut out) }
+}
+
+/// The cards to show, newest first.
+pub fn Daemon.visible(d: Daemon) -> Vec<Notice> {
+    let out: Vec<Notice> = []
+    let n = d.notices.len()
+    for i in 0..std.num.min(n, MAX_SHOWN) {
+        out.push(d.notices[n - 1 - i].clone())
+    }
+    out
+}
+
+/// Starts the clock of what has come on screen, closes what has had its time, and answers when to
+/// look again.
+pub fn Daemon.tick(mut d: Daemon, now: u64, mut out: std.bytes.Bytes) -> Option<u64> {
+    let done: Vec<u32> = []
+    for notice in d.visible() {
+        if notice.deadline != 0 && notice.deadline <= now { done.push(notice.id) }
+    }
+    for id in done {
+        d.close(id, EXPIRED, mut out)
+    }
+    let next: Option<u64> = .None
+    let n = d.notices.len()
+    for i in 0..std.num.min(n, MAX_SHOWN) {
+        let at = n - 1 - i
+        if d.notices[at].lasts == 0 { continue }
+        if d.notices[at].deadline == 0 { d.notices[at].deadline = now + d.notices[at].lasts }
+        let deadline = d.notices[at].deadline
+        next = .Some(if next is .Some(t) { std.num.min(t, deadline) } else { deadline })
+    }
+    next
+}
+
+/// Nothing expires while the pointer rests on the cards: moves every deadline by the time spent.
+pub fn Daemon.postpone(mut d: Daemon, by: u64) {
+    for i in 0..d.notices.len() {
+        if d.notices[i].deadline != 0 { d.notices[i].deadline += by }
+    }
+}
+
+fn hint(hints: Val, name: str) -> Option<Val> {
+    if hints is .List(entries) {
+        for entry in entries {
+            if entry is .List(pair) {
+                if pair.len() == 2 && pair[0].text() == name { return .Some(pair[1].clone()) }
+            }
+        }
+    }
+    .None
+}
+
+fn hint_text(hints: Val, name: str) -> str {
+    if hint(hints, name) is .Some(v) { v.text() } else { "" }
+}
+
+/// Reads the arguments of `Notify` into a notification with no id yet.
+fn read_notice(body: Vec<Val>) -> Notice {
+    let n = Notice { id: 0, pixels: [], choices: [] }
+    n.app = clean_text(body[0].text(), 60, false)
+    n.summary = clean_text(body[3].text(), 200, false)
+    n.body = clean_text(body[4].text(), 1000, true)
+    if body[5] is .List(actions) {
+        let i: u64 = 0
+        while i + 1 < actions.len() {
+            let key = actions[i].text()
+            let label = clean_text(actions[i + 1].text(), 40, false)
+            if key == "default" {
+                n.opens = true
+            } else if n.choices.len() < 3 && !label.is_empty() {
+                n.choices.push(Choice { key, label })
+            }
+            i += 2
+        }
+    }
+    let hints = body[6].clone()
+    if hint(hints, "urgency") is .Some(v) { n.urgency = std.num.min(v.number(), 2) }
+    if hint(hints, "value") is .Some(v) {
+        let value = v.number().to_u32().to_i32()
+        n.progress = std.num.min(std.num.max(value, 0), 100)
+    }
+    if hint(hints, "resident") is .Some(v) { n.resident = v.number() != 0 }
+    n.tag = hint_text(hints, "x-canonical-private-synchronous")
+    if n.tag.is_empty() { n.tag = hint_text(hints, "x-dunst-stack-tag") }
+
+    // The specification's order: an image sent, a named image, then the application's icon.
+    for name in ["image-data", "image_data", "icon_data"] {
+        if !n.pixels.is_empty() { break }
+        if hint(hints, name) is .Some(v) {
+            if read_image(v) is .Some(image) {
+                n.pixels = image.pixels.clone()
+                n.width = image.width
+                n.height = image.height
+            }
+        }
+    }
+    n.picture = hint_text(hints, "image-path")
+    if n.picture.is_empty() { n.picture = hint_text(hints, "image_path") }
+    if n.picture.is_empty() { n.picture = body[2].text() }
+    if n.picture.is_empty() { n.picture = hint_text(hints, "desktop-entry") }
+
+    let timeout = body[7].number().to_u32().to_i32()
+    n.lasts = if timeout > 0 {
+        timeout.to_u32().to_u64() * 1_000_000
+    } else if timeout == 0 || n.urgency == 2 {
+        0
+    } else if n.urgency == 0 {
+        LOW_FOR
+    } else {
+        NORMAL_FOR
+    }
+    n
+}
+
+fn Daemon.notify(mut d: Daemon, m: BusMsg, mut out: std.bytes.Bytes) {
+    let n = read_notice(m.body)
+    let replaces = m.body[1].number().to_u32()
+    let at = if replaces != 0 { d.index_of(replaces) } else { Option<u64>.None }
+    if at.is_none() && !n.tag.is_empty() {
+        for i in 0..d.notices.len() {
+            if d.notices[i].tag == n.tag && d.notices[i].app == n.app { at = .Some(i) }
+        }
+    }
+    let id: u32 = 0
+    if at is .Some(i) {
+        // Changed where it stands, with its time starting again.
+        id = d.notices[i].id
+        n.id = id
+        d.notices[i] = n.clone()
+    } else {
+        // The specification lets a program name an id that has already closed.
+        if replaces != 0 {
+            id = replaces
+        } else {
+            d.next_id += 1
+            while d.index_of(d.next_id).is_some() { d.next_id += 1 }
+            id = d.next_id
+        }
+        n.id = id
+        d.notices.push(n.clone())
+    }
+    d.changed = true
+    d.reply(m, "u", [.Num(id.to_u64())], mut out)
+    while d.notices.len() > MAX_KEPT {
+        d.close(d.notices[0].id, DROPPED, mut out)
+    }
+}
+
+/// Answers one message from the bus.
+pub fn Daemon.handle(mut d: Daemon, m: BusMsg, mut out: std.bytes.Bytes) {
+    if m.kind != CALL { return }
+    if m.member == "Notify" && m.signature == "susssasa{sv}i" && m.body.len() == 8 {
+        d.notify(m, mut out)
+    } else if m.member == "CloseNotification" && m.body.len() == 1 {
+        d.reply(m, "", [], mut out)
+        d.close(m.body[0].number().to_u32(), WITHDRAWN, mut out)
+    } else if m.member == "GetCapabilities" {
+        let can: Vec<Val> = [.Text("actions"), .Text("body"), .Text("body-markup"), .Text("icon-static")]
+        d.reply(m, "as", [.List(can)], mut out)
+    } else if m.member == "GetServerInformation" {
+        d.reply(m, "ssss", [.Text("phlegethon"), .Text("phlegethon"), .Text("0.1.0"), .Text("1.2")], mut out)
+    } else if m.member == "Introspect" {
+        d.reply(m, "s", [.Text(DESCRIPTION)], mut out)
+    } else if m.member == "Ping" {
+        d.reply(m, "", [], mut out)
+    } else {
+        let why: Val = .Text("no such method")
+        let e = BusMsg { kind: ERROR, reply_serial: m.serial, destination: m.sender.clone(), error: "org.freedesktop.DBus.Error.UnknownMethod", signature: "s", body: [why] }
+        d.send(e, mut out)
+    }
+}

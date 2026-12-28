@@ -88,6 +88,8 @@ pub struct Config {
     natural_scroll: Option<bool>
     tap: Option<bool>
     bar: bool = true
+    /// Show notifications ourselves rather than leave them to another daemon.
+    notifications: bool = true
 }
 
 pub struct BadLine {

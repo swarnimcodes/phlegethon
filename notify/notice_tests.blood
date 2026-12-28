@@ -1,0 +1,132 @@
+namespace phlegethon
+
+fn hinted(name: str, move value: Val) -> Val { .List([.Text(name.clone()), value]) }
+
+fn asked(app: str, replaces: u32, summary: str, body: str, move actions: Vec<Val>, move hints: Vec<Val>, timeout: i32) -> BusMsg {
+    let args: Vec<Val> = [.Text(app.clone()), .Num(replaces.to_u64()), .Text(""), .Text(summary.clone()), .Text(body.clone()), .List(actions), .List(hints), .Num(timeout.to_u32().to_u64())]
+    BusMsg { kind: CALL, serial: 7, sender: ":1.9", member: "Notify", signature: "susssasa{sv}i", body: args }
+}
+
+fn bus_messages(mut out: std.bytes.Bytes) -> Vec<BusMsg> {
+    let all: Vec<BusMsg> = []
+    while next_bus_msg(mut out) is .Some(m) {
+        all.push(m.clone())
+    }
+    all
+}
+
+test "a notification is numbered, read and given its time by urgency" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    // Through the wire format, as a real program's call arrives.
+    let actions: Vec<Val> = [.Text("default"), .Text("Open"), .Text("reply"), .Text("Reply")]
+    let hints: Vec<Val> = [hinted("urgency", .Variant("y", [.Num(0)])), hinted("value", .Variant("i", [.Num(40)]))]
+    let wire = asked("chat", 0, "Hi", "<b>bold</b> &amp; <i>more</i>", actions, hints, -1).bytes()
+    let received = next_bus_msg(mut wire)
+    assert received is .Some(_)
+    if received is .Some(call) { d.handle(call, mut out) }
+    let n = d.visible()[0].clone()
+    assert n.id == 1 && n.body == "bold & more"
+    assert n.opens && n.choices.len() == 1 && n.choices[0].key == "reply"
+    assert n.urgency == 0 && n.progress == 40 && n.lasts == LOW_FOR
+    let replies = bus_messages(mut out)
+    assert replies.len() == 1 && replies[0].kind == RETURN && replies[0].body[0].number() == 1
+}
+
+test "critical ones wait and expiry closes the rest" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    d.handle(asked("a", 0, "urgent", "", [], [hinted("urgency", .Num(2))], -1), mut out)
+    d.handle(asked("a", 0, "brief", "", [], [], 1000), mut out)
+    assert d.tick(10, mut out) == Option<u64>.Some(1_000_000_010)
+    d.postpone(5)
+    assert d.tick(1_000_000_012, mut out) == Option<u64>.Some(1_000_000_015)
+    out.consume(out.len())
+    assert d.tick(1_000_000_015, mut out).is_none()
+    assert d.notices.len() == 1 && d.notices[0].summary == "urgent"
+    let closed = bus_messages(mut out)
+    assert closed[0].member == "NotificationClosed" && closed[0].body[1].number() == 1
+}
+
+test "replacing by id or tag keeps one card" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    d.handle(asked("music", 0, "one", "", [], [], -1), mut out)
+    d.handle(asked("music", 1, "two", "", [], [], -1), mut out)
+    assert d.notices.len() == 1 && d.notices[0].summary == "two" && d.notices[0].id == 1
+    let tag = hinted("x-dunst-stack-tag", .Text("volume"))
+    d.handle(asked("osd", 0, "v1", "", [], [tag.clone()], -1), mut out)
+    d.handle(asked("osd", 0, "v2", "", [], [tag.clone()], -1), mut out)
+    assert d.notices.len() == 2 && d.notices[1].summary == "v2"
+    // Another program's tag is its own.
+    d.handle(asked("other", 0, "v3", "", [], [tag.clone()], -1), mut out)
+    assert d.notices.len() == 3
+}
+
+test "only the newest show, and a flood is bounded" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    for i in 0..60 {
+        d.handle(asked("spam", 0, "n$i", "", [], [], -1), mut out)
+    }
+    assert d.notices.len() == MAX_KEPT
+    let shown = d.visible()
+    assert shown.len() == MAX_SHOWN && shown[0].summary == "n59"
+    // Those still waiting have not started their clocks.
+    let _ = d.tick(1, mut out)
+    assert d.notices[0].deadline == 0 && d.notices[49].deadline != 0
+}
+
+test "buttons report themselves and close unless resident" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    d.handle(asked("a", 0, "x", "", [], [], -1), mut out)
+    d.handle(asked("a", 0, "y", "", [], [hinted("resident", .Num(1))], -1), mut out)
+    out.consume(out.len())
+    d.invoke(1, "reply", mut out)
+    d.invoke(2, "default", mut out)
+    assert d.notices.len() == 1
+    let members: Vec<str> = [m.member.clone() for m in bus_messages(mut out)]
+    assert members == ["ActionInvoked", "NotificationClosed", "ActionInvoked"]
+}
+
+test "other methods answer, and unknown ones are refused" {
+    let out = std.bytes.Bytes.new()
+    let d = Daemon.new()
+    for member in ["GetCapabilities", "GetServerInformation", "Nonsense"] {
+        d.handle(BusMsg { kind: CALL, serial: 3, sender: ":1.2", member: member.clone(), body: [] }, mut out)
+    }
+    d.handle(BusMsg { kind: CALL, serial: 4, sender: ":1.2", member: "CloseNotification", body: [.Num(99)] }, mut out)
+    let kinds: Vec<u8> = [m.kind for m in bus_messages(mut out)]
+    assert kinds == [RETURN, RETURN, ERROR, RETURN]
+}
+
+test "text is cleaned without eating what is not markup" {
+    assert clean_text("a < b > c & d", 100, true) == "a < b > c & d"
+    assert clean_text("x<br/>y <a href=\"u\">link</a> &#8230;", 100, true) == "x\ny link …"
+    assert clean_text("<b>kept</b>", 100, false) == "<b>kept</b>"
+    assert clean_text("two\nlines\there", 100, false) == "two lines here"
+    assert clean_text("héllo", 2, false) == "h"
+    assert picture_path("file:///tmp/a%20b.png") == "/tmp/a b.png"
+    assert picture_path("mail-unread") == "mail-unread"
+}
+
+test "images are converted, and inconsistent ones refused" {
+    let data: Vec<u8> = [200, 100, 50, 128]
+    let image: Val = .List([.Num(1), .Num(1), .Num(4), .Num(1), .Num(8), .Num(4), .Blob(data)])
+    let .Some(found) = read_image(image) else {
+        assert false
+        return
+    }
+    let wanted: Vec<u8> = [25, 50, 100, 128]
+    assert found.pixels == wanted
+    let short: Vec<u8> = [1, 2]
+    assert read_image(.List([.Num(9), .Num(9), .Num(36), .Num(1), .Num(8), .Num(4), .Blob(short)])).is_none()
+}
+
+test "clicks land on buttons first, then the card" {
+    let cards: Vec<Card> = [Card { id: 5, x: 10, y: 10, w: 100, h: 80, opens: true, buttons: [Button { key: "ok", x: 20, y: 60, w: 40, h: 20 }] }]
+    assert touch_at(cards, 0, 0) is .Nothing
+    assert touch_at(cards, 30, 70) is .Pressed { key, .. } && key == "ok"
+    assert touch_at(cards, 90, 20) is .Body { id, .. } && id == 5
+}

@@ -1,0 +1,190 @@
+/// Notification cards.
+namespace phlegethon
+
+extern service Wrap {
+    // A negative height is a number of lines.
+    fn height(layout: u64, height: i32) = "pango_layout_set_height"
+    fn mode(layout: u64, mode: i32) = "pango_layout_set_wrap"
+}
+
+const WRAP_WORD_CHAR: i32 = 2
+
+pub const CARD_W: i32 = 360
+/// Room around the cards for their shadows.
+pub const CARD_SHADOW: i32 = 14
+pub const NOTICE_W: i32 = CARD_W + 2 * CARD_SHADOW
+/// The surface never changes size; what has no card is clear and lets clicks through.
+pub const NOTICE_H: i32 = 720
+const CARD_PAD: i32 = 14
+const CARD_GAP: i32 = 10
+const PICTURE: i32 = 40
+const BUTTON_H: i32 = 30
+
+/// The theme font in semibold.
+fn weighted(font: str) -> str {
+    let words = font.split(" ")
+    let .Some(points) = (try std.num.parse_u64(words[words.len() - 1])).ok() else { return font.clone() }
+    let family: Vec<str> = []
+    for i in 0..words.len() - 1 {
+        family.push(words[i].clone())
+    }
+    let name = std.text.join(family, " ")
+    "$name Semi-Bold $points"
+}
+
+/// The image for a card and whether the caller must free it: what was sent, then a file or a named
+/// icon, then the application's own name. Files are read afresh, as programs reuse their names.
+fn card_picture(notice: Notice, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) -> (u64, i32, i32, bool) needs { Gfx, Images, Pixels, std.sys.Fs } {
+    if !notice.pixels.is_empty() {
+        let surface = Gfx.surface_new(ARGB32, notice.width.to_i32(), notice.height.to_i32())
+        let _ = Pixels.copy(Gfx.surface_data(surface), notice.pixels.view_of(), notice.pixels.len())
+        Pixels.changed(surface)
+        return (surface, notice.width.to_i32(), notice.height.to_i32(), true)
+    }
+    for name in [picture_path(notice.picture), notice.app.lower()] {
+        if name.is_empty() { continue }
+        if name.starts_with("/") {
+            if !(std.sys.Fs.exists(name) ?? false) { continue }
+            let surface = rasterise(name, PICTURE)
+            if surface != 0 { return (surface, PICTURE, PICTURE, true) }
+        } else {
+            let surface = icon_surface(mut icons, name, theme.icon_theme, data_dirs)
+            if surface != 0 { return (surface, ICON, ICON, false) }
+        }
+    }
+    (0, 0, 0, false)
+}
+
+/// Draws the cards, newest at the top, writes the pixels into `memory` at `offset` and answers
+/// where each landed. Cards that would not fit are left for later.
+fn paint_notices(memory: i32, offset: u64, notices: Vec<Notice>, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) -> Vec<Card> needs { Gfx, Images, Pixels, Shapes, Sys, Wrap, std.sys.Fs } {
+    let surface = Gfx.surface_new(ARGB32, NOTICE_W, NOTICE_H)
+    let context = Gfx.context_new(surface)
+    sharpen(context)
+    let title_font = load_font(weighted(theme.font))
+    let text_font = load_font(theme.font)
+    let layout = Gfx.layout_new(context)
+    Gfx.layout_set_ellipsize(layout, ELLIPSIZE_END)
+    Wrap.mode(layout, WRAP_WORD_CHAR)
+
+    let cards: Vec<Card> = []
+    let y = CARD_SHADOW
+    let x = CARD_SHADOW
+    for notice in notices {
+        let (picture, pw, ph, owned) = card_picture(notice, theme, mut icons, data_dirs)
+        let left = x + CARD_PAD + if picture != 0 { PICTURE + 12 } else { 0 }
+        let room = x + CARD_W - CARD_PAD - left
+
+        // Measured first, so that the card is as tall as its words.
+        let caption = if notice.app.is_empty() || notice.app == "notify-send" { "" } else { notice.app.clone() }
+        Gfx.layout_set_single_line(layout, 1)
+        Wrap.height(layout, -1)
+        let caption_h = if caption.is_empty() {
+            0
+        } else {
+            let (_, h) = set_text(layout, text_font, caption, room)
+            h + 2
+        }
+        let (_, title_h) = set_text(layout, title_font, notice.summary, room)
+        Gfx.layout_set_single_line(layout, 0)
+        Wrap.height(layout, -4)
+        let body_h = if notice.body.is_empty() {
+            0
+        } else {
+            let (_, h) = set_text(layout, text_font, notice.body, room)
+            h + 4
+        }
+        let progress_h = if notice.progress >= 0 { 14 } else { 0 }
+        let words_h = caption_h + title_h + body_h + progress_h
+        let inner_h = std.num.max(words_h, if picture != 0 { PICTURE } else { 0 })
+        let buttons_h = if notice.choices.is_empty() { 0 } else { BUTTON_H + 10 }
+        let h = CARD_PAD + inner_h + buttons_h + CARD_PAD
+        if y + h + CARD_SHADOW > NOTICE_H {
+            if owned { Gfx.surface_free(picture) }
+            break
+        }
+
+        for spread in 1..=CARD_SHADOW - 4 {
+            set_rgba(context, 0x000000ff, 0.022)
+            rounded(context, x - spread, y - spread + 3, CARD_W + 2 * spread, h + 2 * spread, 14 + spread)
+        }
+        let urgent = notice.urgency == 2
+        set_rgba(context, if urgent { theme.accent } else { theme.surface }, 1.0)
+        rounded(context, x, y, CARD_W, h, 14)
+        let edge = if urgent { 2 } else { 1 }
+        set_rgba(context, theme.background, 1.0)
+        rounded(context, x + edge, y + edge, CARD_W - 2 * edge, h - 2 * edge, 14 - edge)
+
+        if picture != 0 {
+            let side = std.num.max(pw, ph).to_f64()
+            // Named icons keep their size; photographs and avatars fill the square.
+            let wanted = if owned { PICTURE } else { ICON }.to_f64()
+            let factor = wanted / side
+            Images.save(context)
+            Images.translate(context, (x + CARD_PAD).to_f64() + (PICTURE.to_f64() - pw.to_f64() * factor) / 2.0, (y + CARD_PAD).to_f64() + (PICTURE.to_f64() - ph.to_f64() * factor) / 2.0)
+            Images.scale(context, factor, factor)
+            Images.source(context, picture, 0.0, 0.0)
+            Images.paint(context)
+            Images.restore(context)
+            if owned { Gfx.surface_free(picture) }
+        }
+
+        let line = y + CARD_PAD
+        Gfx.layout_set_single_line(layout, 1)
+        Wrap.height(layout, -1)
+        if !caption.is_empty() {
+            let _ = set_text(layout, text_font, caption, room)
+            show_at(context, layout, left, line, theme.muted >> 8)
+            line += caption_h
+        }
+        let _ = set_text(layout, title_font, notice.summary, room)
+        show_at(context, layout, left, line, theme.text >> 8)
+        line += title_h
+        if !notice.body.is_empty() {
+            Gfx.layout_set_single_line(layout, 0)
+            Wrap.height(layout, -4)
+            let _ = set_text(layout, text_font, notice.body, room)
+            show_at(context, layout, left, line + 4, theme.text >> 8)
+            line += body_h
+        }
+        if notice.progress >= 0 {
+            set_rgba(context, theme.surface, 1.0)
+            rounded(context, left, line + 8, room, 6, 3)
+            let filled = notice.progress * room / 100
+            if filled > 0 {
+                set_rgba(context, theme.accent, 1.0)
+                rounded(context, left, line + 8, std.num.max(filled, 6), 6, 3)
+            }
+        }
+
+        let buttons: Vec<Button> = []
+        if !notice.choices.is_empty() {
+            let count = notice.choices.len().to_u32().to_i32()
+            let each = (CARD_W - 2 * CARD_PAD - 8 * (count - 1)) / count
+            let top = y + h - CARD_PAD - BUTTON_H
+            Gfx.layout_set_single_line(layout, 1)
+            Wrap.height(layout, -1)
+            for i in 0..notice.choices.len() {
+                let at = x + CARD_PAD + i.to_u32().to_i32() * (each + 8)
+                set_rgba(context, theme.surface, 0.7)
+                rounded(context, at, top, each, BUTTON_H, 8)
+                let (w, th) = set_text(layout, title_font, notice.choices[i].label, each - 12)
+                // The layout is as wide as the room given, so the text is centred by hand.
+                show_at(context, layout, at + (each - w) / 2, top + (BUTTON_H - th) / 2, theme.text >> 8)
+                buttons.push(Button { key: notice.choices[i].key.clone(), x: at, y: top, w: each, h: BUTTON_H })
+            }
+        }
+        cards.push(Card { id: notice.id, x, y, w: CARD_W, h, opens: notice.opens, buttons })
+        y += h + CARD_GAP
+    }
+
+    Gfx.surface_flush(surface)
+    let size = (NOTICE_W * NOTICE_H * 4).to_u32().to_u64()
+    let _ = Sys.pwrite(memory, Gfx.surface_data(surface), size, offset.to_i64())
+    Gfx.font_free(title_font)
+    Gfx.font_free(text_font)
+    Gfx.unref(layout)
+    Gfx.context_free(context)
+    Gfx.surface_free(surface)
+    cards
+}

@@ -52,14 +52,14 @@ extern service Images {
     fn svg_render(svg: u64, context: u64, @ptr viewport: [f64], error: u64) -> i32 = "rsvg_handle_render_document"
 }
 
-/// An `ICON`-sized surface holding the image at `path`, or zero if it cannot be read.
-fn rasterise(path: str) -> u64 needs { Gfx, Images } {
+/// A surface `size` pixels square holding the image at `path`, or zero if it cannot be read.
+fn rasterise(path: str, size: i32) -> u64 needs { Gfx, Images } {
     let file = std.bytes.of_str(path)
     file.push(0)
-    let surface = Gfx.surface_new(ARGB32, ICON, ICON)
+    let surface = Gfx.surface_new(ARGB32, size, size)
     let context = Gfx.context_new(surface)
     let drawn = false
-    let side = ICON.to_f64()
+    let side = size.to_f64()
     if path.ends_with(".svg") {
         let svg = Images.svg_new(file.view_of(), 0)
         if svg != 0 {
@@ -93,7 +93,7 @@ fn icon_surface(mut cache: Map<str, u64>, name: str, theme: str, data_dirs: Vec<
     let surface: u64 = 0
     for path in icon_candidates(name, theme, data_dirs) {
         if !(std.sys.Fs.exists(path) ?? false) { continue }
-        surface = rasterise(path)
+        surface = rasterise(path, ICON)
         if surface != 0 { break }
     }
     cache.insert(name.clone(), surface)

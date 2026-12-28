@@ -300,6 +300,10 @@ fn apply_line(mut c: Config, key: str, value: str) -> bool {
             if value != "true" && value != "false" { return false }
             c.tap = .Some(value == "true")
         }
+        "notifications" => {
+            if value != "true" && value != "false" { return false }
+            c.notifications = value == "true"
+        }
         "float" => {
             if value.is_empty() { return false }
             c.floats.push(value.clone())
