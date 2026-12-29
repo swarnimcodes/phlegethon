@@ -255,11 +255,17 @@ fn present_panel(mut out: std.bytes.Bytes, flip: bool, width: i32, height: i32) 
     send0(mut out, L_SURFACE, 6)
 }
 
-/// Just under the bar, its right edge lined up with the bar's.
-fn under_bar() -> Placement needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+/// Just under the bar: below the icon that was clicked, or without one with its right edge
+/// lined up with the bar's.
+fn under_bar(panel: i32) -> Placement needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let config = load_config()
-    let height = bar_height_for(config.theme)
-    Placement { top: config.bar_gap + height + 6 - SHADOW, right: config.bar_gap - SHADOW, corner: true }
+    let top = config.bar_gap + bar_height_for(config.theme) - SHADOW
+    let from = std.sys.Env.var_non_empty("PHLEGETHON_ANCHOR") ?? ""
+    let .Some(from_end) = (try std.num.parse_u64(from)).ok() else {
+        return Placement { top: top + 6, right: config.bar_gap - SHADOW, corner: true }
+    }
+    let (inset, caret) = anchored(panel, config.bar_gap, std.num.min(from_end, 100_000).to_u32().to_i32())
+    Placement { top: top + CARET_H + 2, right: inset - SHADOW, corner: true, caret }
 }
 
 /// Where a panel goes: centred, or hanging under the right end of the bar.
@@ -268,6 +274,7 @@ pub struct Placement {
     top: i32 = 0
     right: i32 = 0
     corner: bool = false
+    caret: i32 = -1
 }
 
 /// Connects, shows the panel, and runs what is chosen. `menu` names the dropdown, if it is one.
@@ -284,7 +291,10 @@ fn launch(fd: std.os.Fd, menu: str) needs { Gfx, Images, Jpeg, Pixels, Receive, 
     } else {
         Launcher.menu(menu_title(menu), menu_rows(menu))
     }
-    let place = if menu.is_empty() { Placement {} } else { under_bar() }
+    let place = if menu.is_empty() { Placement {} } else { under_bar(l.panel) }
+    l.caret = place.caret
+    // Two sections and their headings, which should all be in view.
+    if menu == "sound" { l.most = 12 }
     let out = std.bytes.Bytes.new()
     let rx = std.bytes.Bytes.new()
     send1(mut out, 1, 1, L_REGISTRY)

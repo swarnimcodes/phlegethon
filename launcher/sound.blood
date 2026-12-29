@@ -71,7 +71,8 @@ fn sound_side(mut rows: Vec<Row>, text: str, current: str, kind: str, glyph: Gly
     // The card's name only tells anything apart when there is more than one.
     let several = devices.len() > 1
     for d in devices {
-        let ports = copy_ports(d.ports)
+        // A Bluetooth device's own name says more than its "Speaker" or "Headset".
+        let ports = if d.name.starts_with("bluez") && d.ports.len() == 1 { [] } else { copy_ports(d.ports) }
         if ports.is_empty() { ports.push(SoundPort { name: "", label: "" }) }
         for p in ports {
             let active = d.name == current && (p.name.is_empty() || p.name == d.active)

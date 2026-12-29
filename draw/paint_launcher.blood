@@ -13,6 +13,16 @@ fn resized(font: str, extra: u64) -> str {
     "$name ${points + extra}"
 }
 
+/// Fills a triangle with its tip at (`x`, `y`) and its base `height` below.
+fn point_up(context: u64, x: i32, y: i32, half: i32, height: i32) needs { Gfx, Shapes, Strokes } {
+    Shapes.new_path(context)
+    Gfx.move_to(context, x.to_f64(), y.to_f64())
+    Strokes.line_to(context, (x + half).to_f64(), (y + height).to_f64())
+    Strokes.line_to(context, (x - half).to_f64(), (y + height).to_f64())
+    Shapes.close_path(context)
+    Gfx.fill(context)
+}
+
 /// Draws the launcher and writes premultiplied ARGB pixels into `memory` at `offset`.
 /// Below full `opacity` the panel is faded and sits a little low, so that it rises into place.
 fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Theme, mut icons: Map<str, u64>, data_dirs: Vec<str>) needs { Gfx, Images, Jpeg, Pixels, Shapes, Strokes, Sys, std.sys.Fs } {
@@ -23,7 +33,16 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
     let context = Gfx.context_new(surface)
     sharpen(context)
 
-    Images.translate(context, 0.0, (1.0 - opacity) * 10.0)
+    if l.caret < 0 {
+        Images.translate(context, 0.0, (1.0 - opacity) * 10.0)
+    } else {
+        // It grows out of the icon above it.
+        let (x, y) = ((SHADOW + l.caret).to_f64(), (SHADOW - CARET_H).to_f64())
+        let size = 0.55 + 0.45 * opacity
+        Images.translate(context, x, y)
+        Strokes.scale(context, size, size)
+        Images.translate(context, -x, -y)
+    }
     Shapes.push_group(context)
 
     let panel_h = l.panel_h()
@@ -33,9 +52,12 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
         rounded(context, SHADOW - spread, SHADOW - spread + 6, l.panel + 2 * spread, panel_h + 2 * spread, 16 + spread)
     }
     set_rgba(context, theme.surface, 0.9)
+    if l.caret >= 0 { point_up(context, SHADOW + l.caret, SHADOW - CARET_H - 1, 9, CARET_H + 1) }
+    set_rgba(context, theme.surface, 0.9)
     rounded(context, SHADOW - 1, SHADOW - 1, l.panel + 2, panel_h + 2, 17)
     set_rgba(context, theme.background, 0.97)
     rounded(context, SHADOW, SHADOW, l.panel, panel_h, 16)
+    if l.caret >= 0 { point_up(context, SHADOW + l.caret, SHADOW - CARET_H + 1, 8, CARET_H) }
 
     let layout = Gfx.layout_new(context)
     Gfx.layout_set_single_line(layout, 1)
@@ -65,7 +87,7 @@ fn paint_launcher(memory: i32, offset: u64, l: Launcher, opacity: f64, theme: Th
         show_at(context, layout, text_x, top + (row_h - h) / 2, theme.muted >> 8)
     }
     let first = l.first_row()
-    let last = std.num.min(first + ROWS, l.rows.len())
+    let last = std.num.min(first + l.most, l.rows.len())
     let next = top
     for row in first..last {
         let y = next

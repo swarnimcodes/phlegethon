@@ -4,7 +4,7 @@ namespace phlegethon
 /// Transparent space around the panel, for its shadow.
 pub const SHADOW: i32 = 24
 pub const PANEL_W: i32 = 640
-pub const MENU_W: i32 = 340
+pub const MENU_W: i32 = 370
 pub const INPUT_H: i32 = 60
 pub const ROW_H: i32 = 44
 pub const ROWS: u64 = 7
@@ -27,6 +27,21 @@ const KEY_RIGHT: u32 = 0xff53
 const KEY_DOWN: u32 = 0xff54
 const KEY_KEYPAD_ENTER: u32 = 0xff8d
 const KEY_BACKTAB: u32 = 0xfe20
+
+/// The caret on a dropdown's top edge: its height and half its width.
+pub const CARET_H: i32 = 7
+const CARET_HALF: i32 = 8
+
+/// Where a dropdown goes to sit under the icon it came from, which is `from_end` pixels in
+/// from the right end of the bar: the space to leave right of the panel, and the caret's x
+/// within it. The panel is centred on the icon but never passes the end of the bar.
+pub fn anchored(panel: i32, bar_gap: i32, from_end: i32) -> (i32, i32) {
+    let middle = bar_gap + from_end
+    let inset = std.num.max(middle - panel / 2, bar_gap)
+    let caret = panel - (middle - inset)
+    let edge = CARET_HALF + 10
+    (inset, std.num.min(std.num.max(caret, edge), panel - edge))
+}
 
 /// How long the panel takes to appear, in nanoseconds.
 pub const FADE: u64 = 130_000_000
@@ -101,6 +116,8 @@ pub struct Launcher {
     /// The network whose password is being typed.
     secret: str = ""
     panel: i32 = PANEL_W
+    /// Where the caret points from, along the panel, or negative for none.
+    caret: i32 = -1
     /// Rows have two lines.
     tall: bool = false
     /// The center's notifications, today's date, and the applications opened out.
@@ -114,6 +131,8 @@ pub struct Launcher {
     query: str = ""
     rows: Vec<Row>
     selected: u64 = 0
+    /// How many rows show before the list scrolls.
+    most: u64 = ROWS
     /// Set when a row is chosen that ends the launcher.
     chosen: Option<Act>
     done: bool = false
@@ -155,7 +174,7 @@ pub fn Launcher.height_of(l: Launcher, row: u64) -> i32 {
 pub fn Launcher.panel_h(l: Launcher) -> i32 {
     if l.rows.is_empty() { return INPUT_H + l.row_h() + FOOT }
     let total = INPUT_H + FOOT
-    for row in l.first_row()..std.num.min(l.first_row() + ROWS, l.rows.len()) {
+    for row in l.first_row()..std.num.min(l.first_row() + l.most, l.rows.len()) {
         total += l.height_of(row)
     }
     total
@@ -224,12 +243,12 @@ pub fn Launcher.placeholder(l: Launcher) -> str {
 pub fn Launcher.width(l: Launcher) -> i32 { l.panel + 2 * SHADOW }
 
 pub fn Launcher.height(l: Launcher) -> i32 {
-    INPUT_H + ROWS.to_u32().to_i32() * l.row_h() + FOOT + 2 * SHADOW
+    INPUT_H + l.most.to_u32().to_i32() * l.row_h() + FOOT + 2 * SHADOW
 }
 
 /// The index of the first row on screen.
 pub fn Launcher.first_row(l: Launcher) -> u64 {
-    if l.selected >= ROWS { l.selected + 1 - ROWS } else { 0 }
+    if l.selected >= l.most { l.selected + 1 - l.most } else { 0 }
 }
 
 fn Launcher.search_again(mut l: Launcher) {
@@ -412,7 +431,7 @@ pub fn Launcher.row_at(l: Launcher, x: i32, y: i32) -> Option<u64> {
     let top = SHADOW + INPUT_H
     if x < SHADOW || x >= SHADOW + l.panel || y < top { return .None }
     let bottom = top
-    for row in l.first_row()..std.num.min(l.first_row() + ROWS, l.rows.len()) {
+    for row in l.first_row()..std.num.min(l.first_row() + l.most, l.rows.len()) {
         bottom += l.height_of(row)
         if y < bottom { return if l.rows[row].heading { .None } else { .Some(row) } }
     }

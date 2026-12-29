@@ -50,5 +50,6 @@ test "tray icons answer to the button used" {
     for button in [272u32, 273] {
         wm.handle(event(wm.pointer, 3, [1, 0, button, 1]), mut out)
     }
-    assert wm.spawns == ["phlegethon --tray-activate ':1.5' '/item' Activate '/menu'", "phlegethon --menu tray ':1.5' '/menu'"]
+    let from = "export PHLEGETHON_ANCHOR=19; "
+    assert wm.spawns == ["${from}phlegethon --tray-activate ':1.5' '/item' Activate '/menu'", "${from}phlegethon --menu tray ':1.5' '/menu'"]
 }

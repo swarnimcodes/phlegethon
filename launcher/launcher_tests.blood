@@ -87,3 +87,10 @@ test "the fade starts clear and ends solid" {
     assert fade_at(FADE) == 1.0
     assert fade_at(FADE * 9) == 1.0
 }
+
+test "a dropdown sits under its icon without passing the end of the bar" {
+    assert anchored(340, 8, 20) == (8, 320)
+    assert anchored(340, 8, 400) == (238, 170)
+    // Right in the corner, the caret stays clear of the rounded edge.
+    assert anchored(340, 8, 2) == (8, 322)
+}

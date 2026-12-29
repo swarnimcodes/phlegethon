@@ -107,10 +107,10 @@ fn Wm.press_tray(mut wm: Wm, i: u64, button: u32) {
     let menu = if icon.menu.is_empty() { "" } else { shell_quote(icon.menu) }
     let wants_menu = button == BUTTON_RIGHT || (button == BUTTON_LEFT && icon.is_menu)
     if wants_menu && !menu.is_empty() {
-        wm.spawns.push("phlegethon --menu tray $service $menu")
+        wm.spawn_from(.Tray(i), "phlegethon --menu tray $service $menu")
     } else if button == BUTTON_LEFT {
         // Falls back to the menu if the application does not answer.
-        wm.spawns.push("phlegethon --tray-activate $service $path Activate $menu")
+        wm.spawn_from(.Tray(i), "phlegethon --tray-activate $service $path Activate $menu")
     } else if button == BUTTON_RIGHT {
         wm.spawns.push("phlegethon --tray-activate $service $path ContextMenu")
     } else if button == BUTTON_MIDDLE {

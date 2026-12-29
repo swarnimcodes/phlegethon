@@ -32,3 +32,8 @@ test "section names are never selected, and a search drops them" {
         assert !r.heading
     }
 }
+
+test "a bluetooth device goes by its own name" {
+    let text = "Sink #2\n\tName: bluez_output.x\n\tDescription: Buds\n\tPorts:\n\t\ts: Speaker (type: Speaker)\n\tActive Port: s\n"
+    assert labels(sound_rows(text, "bluez_output.x", "", "", "")) == ["Output|", "Buds|✓", "|", "Volume control|"]
+}

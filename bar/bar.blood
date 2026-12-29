@@ -346,6 +346,22 @@ fn Wm.click_bars(mut wm: Wm) {
     }
 }
 
+/// How far the middle of an icon is from the right end of the bar, where a dropdown should
+/// grow from.
+fn Wm.from_end(wm: Wm, module: Module) -> i32 {
+    let slots = module_slots(wm.status)
+    for slot in slots {
+        if slot.module == module { return modules_width(slots) - slot.x - slot.w / 2 }
+    }
+    0
+}
+
+/// Runs a click's command, telling any dropdown it opens which icon it came from.
+fn Wm.spawn_from(mut wm: Wm, module: Module, command: str) {
+    let from = wm.from_end(module)
+    wm.spawns.push("export PHLEGETHON_ANCHOR=$from; $command")
+}
+
 fn Wm.click_module(mut wm: Wm, module: Module) {
     let name = match module {
         .Wifi => "wifi",
@@ -361,7 +377,7 @@ fn Wm.click_module(mut wm: Wm, module: Module) {
     for (key, value) in wm.config.clicks {
         if key == name { command = value.clone() }
     }
-    if !command.is_empty() { wm.spawns.push(command) }
+    if !command.is_empty() { wm.spawn_from(module, command) }
 }
 
 /// Sets what the bar shows and asks river for a sequence to draw it in.

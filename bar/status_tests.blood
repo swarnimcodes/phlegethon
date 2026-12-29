@@ -21,7 +21,7 @@ test "clicking a status icon runs its command" {
     wm.handle(event(MANAGER, 2, []), mut out)
     let right = modules_width(module_slots(wm.status))
     // The first icon is Wi-Fi, the second volume.
-    for (offset, command) in [(10i32, "phlegethon --menu wifi"), (50, "phlegethon --menu sound")] {
+    for (offset, command) in [(10i32, "export PHLEGETHON_ANCHOR=91; phlegethon --menu wifi"), (50, "export PHLEGETHON_ANCHOR=41; phlegethon --menu sound")] {
         wm.spawns = []
         wm.handle(event(SEAT, 8, [(1000 - right + offset).to_u32(), 5]), mut out)
         wm.handle(event(SEAT, 5, [wm.bars[0].shell]), mut out)
