@@ -1,29 +1,17 @@
 namespace phlegethon
 
-test "parses directives and binds" {
-    let c = parse_config("# hi\ngaps 4\nbind super+shift, q, close\nbind super, p, spawn, grim -g \"$(slurp)\" a,b.png\nworkspace_layout 3 monocle\nborder_focused #102030")?
-    assert c.gaps == 4
-    assert c.binds.len() == 2
-    assert c.binds[0].mods == 65
-    assert c.binds[0].keysym == 0x71
-    assert c.binds[1].action == Action.Spawn { cmd: "grim -g \"$(slurp)\" a,b.png" }
-    assert c.workspace_layouts.lookup(3) == Option<Layout>.Some(.Monocle)
-    assert c.focused_border() == 0x102030ff
+test "parses directives" {
+    let c = parse_config("# hi\nbar false\nbar_gap 4\nbar_click volume pavucontrol\nstartup swaybg -i a.png")?
+    assert !c.bar && c.bar_gap == 4
+    assert c.startup == ["swaybg -i a.png"]
 }
 
 test "rejects a bad line with its number" {
-    let line = try { let _ = parse_config("gaps 4\nbind super, q, dance")?; 0 } catch { BadLine { line, .. } => line }
+    let line = try { let _ = parse_config("bar_gap 4\nbind super, q, close")?; 0 } catch { BadLine { line, .. } => line }
     assert line == 2
 }
 
 test "the default config parses" {
     let c = parse_config(default_config())?
-    assert c.binds.len() > 30
-}
-
-test "password prompts float, and so does anything named" {
-    let c = parse_config("float pavu")?
-    assert c.floats_app("polkit-mate-authentication-agent-1")
-    assert c.floats_app("org.pulseaudio.pavucontrol")
-    assert !c.floats_app("foot")
+    assert c.bar && c.notifications
 }

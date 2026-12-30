@@ -1,0 +1,34 @@
+/// The level popup and the requests the media keys make of the shell.
+namespace phlegethon
+
+/// What `--volume`, `--mic` and `--brightness` ask for.
+pub fn parse_level_request(what: str, how: str) -> Option<(Level, Change)> {
+    let .Some(level) = level_named(what) else { return .None }
+    let change: Change = match how {
+        "up" => .Up,
+        "down" => .Down,
+        "mute" => .Toggle,
+        _ => return .None,
+    }
+    if level == .Brightness && change == .Toggle { return .None }
+    if level == .Mic && change != .Toggle { return .None }
+    .Some((level, change))
+}
+
+/// Hands a level change to the shell, which shows it; without one, makes the change here.
+fn change_level(what: str, how: str) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix } {
+    let .Some((level, change)) = parse_level_request(what, how) else { return 2 }
+    if runtime_path("shell") is .Some(path) {
+        try {
+            let fd = std.sys.Unix.connect(path)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, std.bytes.of_str("$what $how").view_of())?
+            return 0
+        } catch {
+            // No shell is running, so the change is made here without a popup.
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("phlegethon: the shell is not listening"),
+        }
+    }
+    let _ = adjust(level, change)
+    0
+}

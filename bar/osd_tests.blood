@@ -14,19 +14,6 @@ test "the popup fades in, holds and goes" {
     assert osd_alpha(5_000_000_000, hold_for(.Volume)).is_none()
 }
 
-test "the popup appears once positioned and is removed after its time" {
-    let out = std.bytes.Bytes.new()
-    let wm = two_windows(mut out)?
-    wm.compositor = 12
-    wm.shm = 13
-    wm.show_level(.Volume, Reading { percent: 50, muted: false }, 1_000_000_000, mut out)
-    assert wm.animate_osd(1_000_000_000, mut out).is_none()
-    wm.handle(event(MANAGER, 2, []), mut out)
-    assert wm.animate_osd(1_200_000_000, mut out).is_some()
-    assert wm.animate_osd(9_000_000_000, mut out).is_none()
-    assert wm.osd.is_none()
-}
-
 test "the charger is announced only when it changes" {
     assert power_change(.None, .Some(true)).is_none()
     assert power_change(.Some(true), .Some(true)).is_none()

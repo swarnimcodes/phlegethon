@@ -23,12 +23,3 @@ test "a palette is a starting point for later lines" {
     let unknown = try { let _ = parse_theme("theme solarized")?; false } catch { BadLine { .. } => true }
     assert unknown
 }
-
-test "borders follow the theme unless the config says otherwise" {
-    let c = parse_config("")?
-    c.theme.accent = 0x010203ff
-    assert c.focused_border() == 0x010203ff
-    assert c.unfocused_border() == c.theme.surface
-    let pinned = parse_config("border_focused #aabbcc")?
-    assert pinned.focused_border() == 0xaabbccff
-}

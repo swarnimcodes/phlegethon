@@ -1,0 +1,17 @@
+namespace phlegethon
+
+fn sample() -> Desktop {
+    parse_state("screen\teDP-1\t2\t1\t7\nscreen\tHDMI-A-1\t5\t0\t0\nworkspace\t1\t1\tbsp\t\nworkspace\t2\t2\ttall\t\nworkspace\t6\t1\tbsp\tHDMI-A-1\nworkspace\t7\t0\tbsp\tDP-9\nwindow\t7\t2\t1\tfoot\tnotes\nend\n")
+}
+
+test "each screen gets its workspace and the title of its window" {
+    let d = sample()
+    assert d.screens.len() == 2 && d.screens[0].ws == 2 && d.screens[0].active
+    assert d.screens[0].title == "notes" && d.screens[1].title == ""
+}
+
+test "a bar shows the workspaces in use, and not another monitor's" {
+    let d = sample()
+    assert d.cells("eDP-1") == [1u32, 2, 5]
+    assert d.cells("HDMI-A-1") == [1u32, 2, 5, 6]
+}

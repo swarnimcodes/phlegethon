@@ -1,4 +1,4 @@
-/// The pointer over the bar: what it is on, its cursor, and scrolling over the volume.
+/// The pointer over the bar: what it is on, and what pressing there runs. No I/O.
 namespace phlegethon
 
 /// What a point of the bar does when clicked.
@@ -10,110 +10,33 @@ pub enum Hit {
     Status(Module)
 }
 
-/// Shapes of `wp_cursor_shape_device_v1`.
-const BUTTON_LEFT: u32 = 272
-const BUTTON_RIGHT: u32 = 273
-const BUTTON_MIDDLE: u32 = 274
-const CURSOR_ARROW: u32 = 1
-const CURSOR_HAND: u32 = 4
-/// The scroll distance that makes one step, in the protocol's 24.8 fixed point.
-const SCROLL_STEP: i32 = 10 * 256
+pub const BUTTON_LEFT: u32 = 272
+pub const BUTTON_RIGHT: u32 = 273
+pub const BUTTON_MIDDLE: u32 = 274
 
-/// What is at `x` pixels from the left edge of bar `i`.
-pub fn Wm.hit(wm: Wm, i: u64, x: i32) -> Hit {
-    let slots = module_slots(wm.status)
-    let start = wm.bars[i].width - modules_width(slots)
+/// What is at `x` pixels from the left edge of a bar `width` wide with `cells` workspaces.
+pub fn hit_at(status: Status, width: i32, cells: u64, x: i32) -> Hit {
+    let slots = module_slots(status)
+    let start = width - modules_width(slots)
     for slot in slots {
         if x >= start + slot.x && x < start + slot.x + slot.w { return .Status(slot.module) }
     }
     if x < BAR_INSET { return .Nothing }
     let k = ((x - BAR_INSET) / CELL_W).to_u32().to_u64()
-    if k < wm.bars[i].cells.len() { .Cell(k) } else { .Nothing }
+    if k < cells { .Cell(k) } else { .Nothing }
 }
 
-/// `wl_seat` capabilities: ask for the pointer once there is one.
-fn Wm.seat_capabilities(mut wm: Wm, capabilities: u32, mut out: std.bytes.Bytes) {
-    if capabilities & 1 == 0 || wm.pointer != 0 { return }
-    wm.pointer = wm.new_id()
-    send1(mut out, wm.wl_seat, 0, wm.pointer)
-    if wm.cursor_shapes != 0 {
-        wm.cursor = wm.new_id()
-        send2i(mut out, wm.cursor_shapes, 1, wm.cursor.to_i32(), wm.pointer.to_i32())
-    }
-}
-
-/// Records what the pointer is over, redrawing the bar if that changed.
-fn Wm.point(mut wm: Wm, x: i32, mut out: std.bytes.Bytes) {
-    let hit: Hit = .Nothing
-    for i in 0..wm.bars.len() {
-        if wm.bars[i].surface == wm.pointed { hit = wm.hit(i, x) }
-    }
-    if hit == wm.hover { return }
-    wm.hover = hit
-    if wm.cursor != 0 {
-        let shape: u32 = if hit == .Nothing { CURSOR_ARROW } else { CURSOR_HAND }
-        send2i(mut out, wm.cursor, 1, wm.enter_serial.to_i32(), shape.to_i32())
-    }
-    send0(mut out, wm.manager, 3)
-}
-
-fn Wm.pointer_event(mut wm: Wm, m: Msg, mut out: std.bytes.Bytes) {
-    match m.opcode {
-        // enter: serial, surface, x, y
-        0 => {
-            wm.enter_serial = m.uint(0)
-            wm.pointed = m.uint(1)
-            // The cursor must be set on every entry, whatever was shown before.
-            wm.hover = .Nothing
-            if wm.cursor != 0 { send2i(mut out, wm.cursor, 1, wm.enter_serial.to_i32(), CURSOR_ARROW.to_i32()) }
-            wm.point(m.int(2) / 256, mut out)
-        }
-        // leave
-        1 => {
-            wm.pointed = 0
-            wm.scrolled = 0
-            if wm.hover != .Nothing {
-                wm.hover = .Nothing
-                send0(mut out, wm.manager, 3)
-            }
-        }
-        2 => wm.point(m.int(1) / 256, mut out),
-        // button: serial, time, button, state
-        3 => if m.uint(3) == 1 && wm.hover is .Status(.Tray(i)) {
-            wm.press_tray(i, m.uint(2))
-        },
-        // axis: time, axis, distance. Scrolling up is negative.
-        4 => if m.uint(1) == 0 && wm.hover == .Status(.Volume) {
-            wm.scrolled += m.int(2)
-            while wm.scrolled <= -SCROLL_STEP {
-                wm.levels.push((.Volume, .Up))
-                wm.scrolled += SCROLL_STEP
-            }
-            while wm.scrolled >= SCROLL_STEP {
-                wm.levels.push((.Volume, .Down))
-                wm.scrolled -= SCROLL_STEP
-            }
-        },
-        _ => {}
-    }
-}
-
-/// Left click opens the application, or its menu if that is all it has; right click the menu.
-fn Wm.press_tray(mut wm: Wm, i: u64, button: u32) {
-    if i >= wm.status.tray.len() { return }
-    let icon = wm.status.tray[i].clone()
+/// The command a press on a tray icon runs, if any. Left opens the application, or its menu
+/// if that is all it has; right the menu. `dropdown` says whether it opens a panel.
+pub fn tray_command(icon: TrayIcon, button: u32) -> Option<(str, bool)> {
     let service = shell_quote(icon.service)
     let path = shell_quote(icon.path)
     let menu = if icon.menu.is_empty() { "" } else { shell_quote(icon.menu) }
     let wants_menu = button == BUTTON_RIGHT || (button == BUTTON_LEFT && icon.is_menu)
-    if wants_menu && !menu.is_empty() {
-        wm.spawn_from(.Tray(i), "phlegethon --menu tray $service $menu")
-    } else if button == BUTTON_LEFT {
-        // Falls back to the menu if the application does not answer.
-        wm.spawn_from(.Tray(i), "phlegethon --tray-activate $service $path Activate $menu")
-    } else if button == BUTTON_RIGHT {
-        wm.spawns.push("phlegethon --tray-activate $service $path ContextMenu")
-    } else if button == BUTTON_MIDDLE {
-        wm.spawns.push("phlegethon --tray-activate $service $path SecondaryActivate")
-    }
+    if wants_menu && !menu.is_empty() { return .Some(("phlegethon --menu tray $service $menu", true)) }
+    // Falls back to the menu if the application does not answer.
+    if button == BUTTON_LEFT { return .Some(("phlegethon --tray-activate $service $path Activate $menu", true)) }
+    if button == BUTTON_RIGHT { return .Some(("phlegethon --tray-activate $service $path ContextMenu", false)) }
+    if button == BUTTON_MIDDLE { return .Some(("phlegethon --tray-activate $service $path SecondaryActivate", false)) }
+    .None
 }

@@ -1,4 +1,4 @@
-/// Connects to river and shuttles bytes between the socket and the model.
+/// The shell of an acheron session: one binary, one part to each process.
 namespace phlegethon
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } {
@@ -55,11 +55,20 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             provide { Gfx, Images, Jpeg, Pixels, Receive, Shapes, Strokes, Sys, Xkb } { run_launcher("")? }
             return 0
         }
-        let fd = std.sys.Unix.connect(socket_path()?)?
-        defer std.sys.Net.close_quiet(move fd)
-        let restarted = std.os.args().contains("--restarted")
-        provide { Gfx, Images, Jpeg, Pixels, Shapes, Strokes, Sys } { session(fd, restarted)? }
-        0
+        if std.os.args().contains("--shell") {
+            provide { Gfx, Images, Jpeg, Pixels, Shapes, Strokes, Sys } { run_shell()? }
+            return 0
+        }
+        if std.os.args().contains("--session") { return run_session()? }
+        for i in 1..arguments.len() {
+            let flag = arguments[i - 1].clone()
+            if flag == "--volume" || flag == "--mic" || flag == "--brightness" {
+                let what: str = flag[2..]
+                return change_level(what, arguments[i])
+            }
+        }
+        std.sys.Stdio.eprintln("usage: phlegethon --session | --shell | --launcher | --menu <name> | --volume up|down|mute | --brightness up|down | --print-config | --print-theme")
+        2
     } catch {
         Startup { why } => {
             std.sys.Stdio.eprintln("phlegethon: $why")

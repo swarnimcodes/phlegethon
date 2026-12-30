@@ -1,0 +1,80 @@
+/// What acheron says is on screen, read from its command socket. No I/O.
+namespace phlegethon
+
+pub const WORKSPACES: u32 = 9
+
+pub struct ScreenState {
+    name: str
+    ws: u32
+    active: bool
+    /// The title of the window last focused there, or empty.
+    title: str = ""
+    top: str = "0"
+}
+
+pub struct Desktop {
+    screens: Vec<ScreenState>
+    /// Windows on each workspace, indexed by its number; slot 0 is unused.
+    counts: Vec<u64>
+    /// The monitor each workspace belongs to, or empty.
+    homes: Vec<str>
+}
+
+pub fn Desktop.empty() -> Desktop {
+    let d = Desktop { screens: [], counts: [], homes: [] }
+    for _ in 0..=WORKSPACES {
+        d.counts.push(0)
+        d.homes.push("")
+    }
+    d
+}
+
+/// Reads one state block, up to its `end` line.
+pub fn parse_state(text: str) -> Desktop {
+    let d = Desktop.empty()
+    for line in text.split("\n") {
+        let parts = line.split("\t")
+        if parts.len() == 5 && parts[0] == "screen" {
+            let ws = (std.num.parse_u64(parts[2]) ?? 1).to_u32()
+            d.screens.push(ScreenState { name: parts[1].clone(), ws, active: parts[3] == "1", top: parts[4].clone() })
+        } else if parts.len() == 5 && parts[0] == "workspace" {
+            let n = std.num.parse_u64(parts[1]) ?? 0
+            if n >= 1 && n <= WORKSPACES.to_u64() {
+                d.counts[n] = std.num.parse_u64(parts[2]) ?? 0
+                d.homes[n] = parts[4].clone()
+            }
+        } else if parts.len() == 6 && parts[0] == "window" {
+            for s in mut d.screens {
+                if s.top == parts[1] { s.title = parts[5].clone() }
+            }
+        }
+    }
+    d
+}
+
+/// The workspaces worth showing on a screen: those with windows or on view, leaving out the
+/// ones that belong to another connected monitor.
+pub fn Desktop.cells(d: Desktop, screen: str) -> Vec<u32> {
+    let cells: Vec<u32> = []
+    for ws in 1..=WORKSPACES {
+        let home = d.homes[ws.to_u64()].clone()
+        if !home.is_empty() && home != screen && d.connected(home) { continue }
+        if d.counts[ws.to_u64()] > 0 || d.visible(ws) { cells.push(ws) }
+    }
+    cells
+}
+
+/// Whether any screen shows the workspace.
+pub fn Desktop.visible(d: Desktop, ws: u32) -> bool {
+    for s in d.screens {
+        if s.ws == ws { return true }
+    }
+    false
+}
+
+fn Desktop.connected(d: Desktop, name: str) -> bool {
+    for s in d.screens {
+        if s.name == name { return true }
+    }
+    false
+}

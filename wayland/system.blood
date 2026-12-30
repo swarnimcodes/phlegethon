@@ -1,5 +1,5 @@
 /// The few libc calls the standard library lacks: shared memory, and passing a descriptor to
-/// river over the socket. Used by `main.blood` only.
+/// the compositor over the socket.
 namespace phlegethon
 
 extern service Sys {

@@ -1,0 +1,737 @@
+/// `phlegethon --shell`: the bar on every screen and the level popup, as layer-shell surfaces,
+/// and the helpers that belong to a session. acheron tells it what is on screen.
+namespace phlegethon
+
+/// How often the theme, config and runtime files are looked at, in nanoseconds.
+const WATCH_EVERY: u64 = 1_000_000_000
+
+/// The scroll distance that makes one step, in the protocol's 24.8 fixed point.
+const SCROLL_STEP: i32 = 10 * 256
+
+const CURSOR_ARROW: u32 = 1
+const CURSOR_HAND: u32 = 4
+
+/// Two buffers of shared memory, drawn in turn so that the one on screen is left alone.
+@derive(Copy)
+struct Frames {
+    pool: u32
+    front: u32
+    back: u32
+    memory: i32
+    width: i32
+    height: i32
+    flip: bool = false
+}
+
+/// A screen and its bar.
+struct Panel {
+    global: u32
+    output: u32
+    name: str = ""
+    surface: u32 = 0
+    layer: u32 = 0
+    frames: Option<Frames>
+    width: i32 = 0
+    /// What the last frame showed, to draw only on change.
+    shown: str = ""
+    cells: Vec<u32>
+}
+
+@derive(Copy)
+struct Popup {
+    surface: u32
+    layer: u32
+    frames: Option<Frames>
+    level: Level
+    reading: Reading
+    started: u64
+    /// The opacity on screen in hundredths, or -1 to draw.
+    drawn: i32 = -1
+}
+
+struct Shell {
+    config: Config
+    status: Status
+    desktop: Desktop
+    out: std.bytes.Bytes
+    /// Descriptors to go with `out`, and memory to close once it has gone.
+    fds: Vec<i32>
+    closing: Vec<i32>
+    next_id: u32 = 4
+    free_ids: Vec<u32>
+    compositor: u32 = 0
+    shm: u32 = 0
+    layer_shell: u32 = 0
+    seat: u32 = 0
+    cursor_shapes: u32 = 0
+    pointer: u32 = 0
+    cursor: u32 = 0
+    enter_serial: u32 = 0
+    /// The surface under the pointer, where on it, and what that is.
+    pointed: u32 = 0
+    x: i32 = 0
+    hover: Hit = .Nothing
+    scrolled: i32 = 0
+    panels: Vec<Panel>
+    popup: Option<Popup>
+    spawns: Vec<str>
+    requests: Vec<str>
+    levels: Vec<(Level, Change)>
+    icons: Map<str, u64>
+    dirs: Vec<str>
+}
+
+fn Shell.new_id(mut s: Shell) -> u32 {
+    if (try s.free_ids.pop()).ok() is .Some(id) { return id }
+    let id = s.next_id
+    s.next_id += 1
+    id
+}
+
+fn Shell.bar_height(s: Shell) -> i32 {
+    bar_height_for(s.config.theme)
+}
+
+fn Shell.make_frames(mut s: Shell, width: i32, height: i32) -> Frames needs { Sys } fails { Startup } {
+    let frame = width * height * 4
+    let memory = shared_memory((frame * 2).to_u32().to_u64())
+    if memory < 0 { fail Startup { why: "cannot create shared memory" } }
+    let pool = s.new_id()
+    send2i(mut s.out, s.shm, 0, pool.to_i32(), frame * 2)
+    s.fds.push(memory)
+    let front = s.new_id()
+    let back = s.new_id()
+    for (i, id) in [(0i32, front), (1, back)] {
+        let at = begin_msg(mut s.out, pool, 0)
+        put_u32(mut s.out, id)
+        put_i32(mut s.out, i * frame)
+        put_i32(mut s.out, width)
+        put_i32(mut s.out, height)
+        put_i32(mut s.out, width * 4)
+        // ARGB8888, so the corners can be see-through.
+        put_u32(mut s.out, 0)
+        end_msg(mut s.out, at)
+    }
+    Frames { pool, front, back, memory, width, height }
+}
+
+fn Shell.drop_frames(mut s: Shell, f: Frames) {
+    send0(mut s.out, f.front, 0)
+    send0(mut s.out, f.back, 0)
+    send0(mut s.out, f.pool, 1)
+    s.closing.push(f.memory)
+}
+
+/// Shows the buffer just drawn.
+fn Shell.commit_frame(mut s: Shell, surface: u32, f: Frames) {
+    let attach = begin_msg(mut s.out, surface, 1)
+    put_u32(mut s.out, if f.flip { f.back } else { f.front })
+    put_i32(mut s.out, 0)
+    put_i32(mut s.out, 0)
+    end_msg(mut s.out, attach)
+    let damage = begin_msg(mut s.out, surface, 2)
+    put_i32(mut s.out, 0)
+    put_i32(mut s.out, 0)
+    put_i32(mut s.out, f.width)
+    put_i32(mut s.out, f.height)
+    end_msg(mut s.out, damage)
+    send0(mut s.out, surface, 6)
+}
+
+fn Shell.layer_surface(mut s: Shell, surface: u32, output: u32, layer: u32, kind: str) -> u32 {
+    let id = s.new_id()
+    let at = begin_msg(mut s.out, s.layer_shell, 0)
+    put_u32(mut s.out, id)
+    put_u32(mut s.out, surface)
+    put_u32(mut s.out, output)
+    put_u32(mut s.out, layer)
+    put_str(mut s.out, kind)
+    end_msg(mut s.out, at)
+    id
+}
+
+fn Shell.words(mut s: Shell, object: u32, opcode: u32, values: [i32]) {
+    let at = begin_msg(mut s.out, object, opcode)
+    for v in values {
+        put_i32(mut s.out, v)
+    }
+    end_msg(mut s.out, at)
+}
+
+/// A bar for panel `i`, if the config wants one: the top edge, inside its own gap.
+fn Shell.open_bar(mut s: Shell, i: u64) {
+    if !s.config.bar || s.layer_shell == 0 || s.panels[i].surface != 0 { return }
+    let surface = s.new_id()
+    send1(mut s.out, s.compositor, 0, surface)
+    let output = s.panels[i].output
+    let layer = s.layer_surface(surface, output, 2, "phlegethon-bar")
+    let height = s.bar_height()
+    let gap = s.config.bar_gap
+    s.words(layer, 0, [0, height])
+    // Top, left and right.
+    s.words(layer, 1, [1 | 4 | 8])
+    s.words(layer, 2, [height])
+    s.words(layer, 3, [gap, gap, 0, gap])
+    send0(mut s.out, surface, 6)
+    s.panels[i].surface = surface
+    s.panels[i].layer = layer
+}
+
+fn Shell.close_bar(mut s: Shell, i: u64) {
+    if s.panels[i].frames is .Some(f) { s.drop_frames(f) }
+    s.panels[i].frames = .None
+    if s.panels[i].surface != 0 {
+        send0(mut s.out, s.panels[i].layer, 7)
+        send0(mut s.out, s.panels[i].surface, 0)
+    }
+    s.panels[i].surface = 0
+    s.panels[i].layer = 0
+    s.panels[i].width = 0
+    s.panels[i].shown = ""
+}
+
+/// Draws each bar whose content changed.
+fn Shell.render(mut s: Shell) needs { Gfx, Images, Jpeg, Pixels, Shapes, Strokes, Sys, std.sys.Fs } fails { Startup } {
+    let height = s.bar_height()
+    for i in 0..s.panels.len() {
+        let width = s.panels[i].width
+        if s.panels[i].surface == 0 || width <= 0 { continue }
+        let name = s.panels[i].name.clone()
+        let cells = s.desktop.cells(name)
+        let visible: Vec<bool> = []
+        for ws in cells {
+            visible.push(s.desktop.visible(ws))
+        }
+        let view = BarView { width, ws: 0, active: false, cells: cells.clone(), visible, title: "" }
+        for screen in s.desktop.screens {
+            if screen.name != name { continue }
+            view.ws = screen.ws
+            view.active = screen.active
+            view.title = screen.title.clone()
+        }
+        let hover: Hit = if s.pointed == s.panels[i].surface { s.hover } else { .Nothing }
+        let key = "$width ${view.ws} ${view.active} ${s.config.theme} "
+        for k in 0..view.cells.len() {
+            key.push("${view.cells[k]}:${view.visible[k]},")
+        }
+        key.push("$hover${s.status}\n${view.title}")
+        if key == s.panels[i].shown { continue }
+        let frames = match s.panels[i].frames {
+            .Some(f) => f,
+            .None => s.make_frames(width, height)?,
+        }
+        let ops = bar_ops(view, s.status, s.config.theme, s.config.bar_radius, height, hover)
+        let offset = if frames.flip { (width * height * 4).to_u32().to_u64() } else { 0 }
+        paint(frames.memory, offset, width, height, ops, s.config.theme, mut s.icons, s.dirs)
+        s.commit_frame(s.panels[i].surface, frames)
+        s.panels[i].frames = .Some(Frames { flip: !frames.flip, ..frames })
+        s.panels[i].shown = key
+        s.panels[i].cells = cells
+    }
+}
+
+/// Shows `reading` near the bottom of the focused screen.
+fn Shell.show_level(mut s: Shell, level: Level, reading: Reading, now: u64) {
+    if s.layer_shell == 0 { return }
+    if s.popup is .Some(current) {
+        let started = if now > FADE_IN { now - FADE_IN } else { 0 }
+        s.popup = .Some(Popup { level, reading, started, drawn: -1, ..current })
+        return
+    }
+    let surface = s.new_id()
+    send1(mut s.out, s.compositor, 0, surface)
+    // An empty input region lets clicks through to what is underneath.
+    let area = s.new_id()
+    send1(mut s.out, s.compositor, 1, area)
+    send1(mut s.out, surface, 5, area)
+    send0(mut s.out, area, 0)
+    // The overlay layer, on whichever screen the compositor considers current.
+    let layer = s.layer_surface(surface, 0, 3, "phlegethon-level")
+    s.words(layer, 0, [OSD_W, OSD_H])
+    s.words(layer, 1, [2])
+    s.words(layer, 3, [0, 0, OSD_MARGIN, 0])
+    send0(mut s.out, surface, 6)
+    s.popup = .Some(Popup { surface, layer, frames: .None, level, reading, started: now })
+}
+
+/// Draws the popup's frame due at `now`. Answers how long until the next, if it is up.
+fn Shell.animate(mut s: Shell, now: u64) -> Option<u64> needs { Gfx, Images, Shapes, Strokes, Sys } {
+    let .Some(popup) = s.popup else { return .None }
+    // Nothing is drawn until the compositor has placed it.
+    let .Some(frames) = popup.frames else { return .None }
+    let elapsed = if now > popup.started { now - popup.started } else { 0 }
+    let hold = hold_for(popup.level)
+    let .Some(alpha) = osd_alpha(elapsed, hold) else {
+        s.drop_frames(frames)
+        send0(mut s.out, popup.layer, 7)
+        send0(mut s.out, popup.surface, 0)
+        s.popup = .None
+        return .None
+    }
+    let step = (alpha * 100.0).to_u32().to_i32()
+    if step != popup.drawn {
+        let offset = if frames.flip { (OSD_W * OSD_H * 4).to_u32().to_u64() } else { 0 }
+        paint_osd(frames.memory, offset, popup.level, popup.reading, alpha, s.config.theme)
+        s.commit_frame(popup.surface, frames)
+        s.popup = .Some(Popup { frames: .Some(Frames { flip: !frames.flip, ..frames }), drawn: step, ..popup })
+    }
+    // While fully shown there is nothing to do until the fade-out starts.
+    if elapsed >= FADE_IN && elapsed < FADE_IN + hold { return .Some(FADE_IN + hold - elapsed) }
+    .Some(OSD_FRAME)
+}
+
+/// Records what the pointer is over, and shows the cursor for it.
+fn Shell.point(mut s: Shell, x: i32) {
+    s.x = x
+    let hit: Hit = .Nothing
+    for p in s.panels {
+        if p.surface == s.pointed { hit = hit_at(s.status, p.width, p.cells.len(), x) }
+    }
+    if hit == s.hover { return }
+    s.hover = hit
+    if s.cursor != 0 {
+        let shape: u32 = if hit == .Nothing { CURSOR_ARROW } else { CURSOR_HAND }
+        send2i(mut s.out, s.cursor, 1, s.enter_serial.to_i32(), shape.to_i32())
+    }
+}
+
+/// Runs a click's command, telling any dropdown it opens which icon it came from.
+fn Shell.spawn_from(mut s: Shell, module: Module, command: str) {
+    let from = from_end(s.status, module)
+    s.spawns.push("export PHLEGETHON_ANCHOR=$from; $command")
+}
+
+fn Shell.press(mut s: Shell, button: u32) {
+    match s.hover {
+        .Cell(k) => if button == BUTTON_LEFT {
+            for p in s.panels {
+                if p.surface == s.pointed && k < p.cells.len() { s.requests.push("view ${p.name} ${p.cells[k]}") }
+            }
+        },
+        .Status(.Tray(i)) => if i < s.status.tray.len() {
+            if tray_command(s.status.tray[i], button) is .Some((command, panel)) {
+                if panel { s.spawn_from(.Tray(i), command) } else { s.spawns.push(command) }
+            }
+        },
+        .Status(module) => if button == BUTTON_LEFT {
+            let name = match module {
+                .Wifi => "wifi",
+                .Bluetooth => "bluetooth",
+                .Volume => "volume",
+                .Battery => "battery",
+                .Notices => "notifications",
+                .Tray(_) => return,
+            }
+            // A later line in the config replaces an earlier one, and the built-in default.
+            let command = ""
+            for (key, value) in s.config.clicks {
+                if key == name { command = value.clone() }
+            }
+            if !command.is_empty() { s.spawn_from(module, command) }
+        },
+        .Nothing => {}
+    }
+}
+
+fn Shell.pointer_event(mut s: Shell, m: Msg) {
+    match m.opcode {
+        // enter: serial, surface, x, y
+        0 => {
+            s.enter_serial = m.uint(0)
+            s.pointed = m.uint(1)
+            // The cursor must be set on every entry, whatever was shown before.
+            s.hover = .Nothing
+            if s.cursor != 0 { send2i(mut s.out, s.cursor, 1, s.enter_serial.to_i32(), CURSOR_ARROW.to_i32()) }
+            s.point(m.int(2) / 256)
+        }
+        // leave
+        1 => {
+            s.pointed = 0
+            s.scrolled = 0
+            s.hover = .Nothing
+        }
+        2 => s.point(m.int(1) / 256),
+        // button: serial, time, button, state
+        3 => if m.uint(3) == 1 { s.press(m.uint(2)) },
+        // axis: time, axis, distance. Scrolling up is negative.
+        4 => if m.uint(1) == 0 && s.hover == .Status(.Volume) {
+            s.scrolled += m.int(2)
+            while s.scrolled <= -SCROLL_STEP {
+                s.levels.push((.Volume, .Up))
+                s.scrolled += SCROLL_STEP
+            }
+            while s.scrolled >= SCROLL_STEP {
+                s.levels.push((.Volume, .Down))
+                s.scrolled -= SCROLL_STEP
+            }
+        },
+        _ => {}
+    }
+}
+
+/// A global the shell uses, bound as it is advertised.
+fn Shell.global(mut s: Shell, name: u32, interface: str, version: u32) {
+    let found = Global { name, version }
+    if interface == "wl_output" {
+        let output = s.new_id()
+        bind_global(mut s.out, found, "wl_output", std.num.min(version, 4), output)
+        s.panels.push(Panel { global: name, output, frames: .None, cells: [] })
+        return
+    }
+    let (wanted, highest): (bool, u32) = match interface {
+        "wl_compositor" => (true, 1),
+        "wl_shm" => (true, 1),
+        "zwlr_layer_shell_v1" => (true, 1),
+        "wl_seat" => (true, 5),
+        "wp_cursor_shape_manager_v1" => (true, 1),
+        _ => (false, 0),
+    }
+    if !wanted { return }
+    let id = s.new_id()
+    bind_global(mut s.out, found, interface, std.num.min(version, highest), id)
+    match interface {
+        "wl_compositor" => s.compositor = id,
+        "wl_shm" => s.shm = id,
+        "zwlr_layer_shell_v1" => s.layer_shell = id,
+        "wl_seat" => s.seat = id,
+        _ => s.cursor_shapes = id,
+    }
+}
+
+fn Shell.handle(mut s: Shell, m: Msg) needs { Sys } fails { Startup } {
+    if m.object == 1 {
+        // wl_display: an error, or an id free to use again.
+        if m.opcode == 0 {
+            let why = m.text(2)
+            fail Startup { why: "protocol error: $why" }
+        }
+        s.free_ids.push(m.uint(0))
+        return
+    }
+    if m.object == 2 {
+        if m.opcode == 0 {
+            let interface = m.text(1)
+            // The version follows the padded interface string.
+            let word = 2 + (m.uint(1).to_u64() + 3) / 4
+            s.global(m.uint(0), interface, m.uint(word))
+        } else {
+            let gone = m.uint(0)
+            for i in 0..s.panels.len() {
+                if s.panels[i].global == gone { s.close_bar(i) }
+            }
+            s.panels.retain { p => p.global != gone }
+        }
+        return
+    }
+    if m.object == s.seat {
+        // `wl_seat` capabilities: ask for the pointer once there is one.
+        if m.opcode == 0 && m.uint(0) & 1 != 0 && s.pointer == 0 {
+            s.pointer = s.new_id()
+            send1(mut s.out, s.seat, 0, s.pointer)
+            if s.cursor_shapes != 0 {
+                s.cursor = s.new_id()
+                send2i(mut s.out, s.cursor_shapes, 1, s.cursor.to_i32(), s.pointer.to_i32())
+            }
+        }
+        return
+    }
+    if s.pointer != 0 && m.object == s.pointer {
+        s.pointer_event(m)
+        return
+    }
+    for i in 0..s.panels.len() {
+        if m.object == s.panels[i].output {
+            // name
+            if m.opcode == 4 {
+                s.panels[i].name = m.text(0)
+                s.panels[i].shown = ""
+            }
+            return
+        }
+        if s.panels[i].layer != 0 && m.object == s.panels[i].layer {
+            // configure: serial, width, height
+            if m.opcode == 0 {
+                s.words(m.object, 6, [m.int(0)])
+                let width = m.int(1)
+                if width != s.panels[i].width {
+                    if s.panels[i].frames is .Some(f) { s.drop_frames(f) }
+                    s.panels[i].frames = .None
+                    s.panels[i].width = width
+                }
+                s.panels[i].shown = ""
+            } else {
+                s.close_bar(i)
+            }
+            return
+        }
+    }
+    if s.popup is .Some(popup) {
+        if m.object == popup.layer && m.opcode == 0 {
+            s.words(popup.layer, 6, [m.int(0)])
+            if popup.frames.is_none() {
+                let frames = s.make_frames(OSD_W, OSD_H)?
+                s.popup = .Some(Popup { frames: .Some(frames), drawn: -1, ..popup })
+            }
+        }
+    }
+}
+
+/// Sends what has queued up, with any new memory, then closes what is finished with.
+fn Shell.send(mut s: Shell, fd: std.os.Fd) needs { Sys, std.sys.Net } fails { std.sys.IoError, Startup } {
+    if !s.fds.is_empty() {
+        let sent = send_with_fds(fd.borrow().raw_fd(), s.out.view_of(), s.fds.view_of())
+        if sent < 0 { fail Startup { why: "cannot send shared memory" } }
+        s.out.consume(sent.to_u64())
+        s.fds = []
+    }
+    flush(fd, mut s.out)?
+    for memory in s.closing {
+        let _ = Sys.close(memory)
+    }
+    s.closing = []
+}
+
+/// Takes the config and theme as they now are, and gives acheron the border colours.
+fn Shell.reload(mut s: Shell) needs { Sys, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    let config = load_config()
+    let moved = config.bar != s.config.bar || config.bar_gap != s.config.bar_gap || bar_height_for(config.theme) != s.bar_height()
+    s.config = config
+    for i in 0..s.panels.len() {
+        s.panels[i].shown = ""
+        if moved { s.close_bar(i) }
+    }
+    if moved {
+        for i in 0..s.panels.len() {
+            s.open_bar(i)
+        }
+    }
+    push_colours(s.config.theme)
+}
+
+/// Window borders follow the theme.
+fn push_colours(theme: Theme) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    tell_acheron("set border_focused ${hex_colour(theme.accent >> 8)}")
+    tell_acheron("set border_unfocused ${hex_colour(theme.surface >> 8)}")
+}
+
+/// `0xRRGGBB` as `#rrggbb`.
+pub fn hex_colour(rgb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "#"
+    for i in 0..6u32 {
+        let at = ((rgb >> (20 - i * 4)) & 0xf).to_u64()
+        let digit: str = digits[at..at + 1]
+        out.push(digit)
+    }
+    out
+}
+
+/// Listens for level changes, replacing the socket an earlier run left.
+fn shell_socket() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Unix } {
+    let .Some(path) = runtime_path("shell") else { return .None }
+    let _ = (try std.sys.Fs.remove(path)).is_ok()
+    try {
+        .Some(std.sys.Unix.listen_with_mode(path, 8, 0o600)?)
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("phlegethon: cannot listen at $path")
+            .None
+        }
+    }
+}
+
+/// Reads one caller's request. A caller that sends nothing must not stall the bar.
+fn take_request(listener: std.os.Fd) -> Option<(Level, Change)> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    let asked: Option<(Level, Change)> = .None
+    try {
+        let fd = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        let poller = std.sys.Poll.open()?
+        std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        if std.sys.Poll.wait(mut poller, mut events, .Some(100_000_000))? > 0 {
+            let got = std.bytes.Bytes.new()
+            let _ = std.sys.Net.recv_upto(fd, mut got, 64)?
+            let words = std.text.from_utf8_lossy(got.view_of()).split(" ")
+            if words.len() == 2 { asked = parse_level_request(words[0], words[1]) }
+        }
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("phlegethon: cannot read a request"),
+    }
+    asked
+}
+
+/// Takes each complete state block, and `reloaded`, out of what acheron sent.
+fn Shell.hear_acheron(mut s: Shell, mut heard: str) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    if heard.contains("reloaded\n") {
+        heard = heard.replace("reloaded\n", "")
+        push_colours(s.config.theme)
+    }
+    loop {
+        let .Some(at) = (try heard.find("end\n")).ok() else { break }
+        let head: str = heard[0..at + 4]
+        let block = head.clone()
+        s.desktop = parse_state(block)
+        let rest: str = heard[at + 4..]
+        heard = rest.clone()
+    }
+}
+
+fn run_shell() needs { Gfx, Images, Jpeg, Pixels, Shapes, Strokes, Sys, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix } fails { std.sys.IoError, Startup } {
+    let fd = std.sys.Unix.connect(socket_path()?)?
+    defer std.sys.Net.close_quiet(move fd)
+    let .Some(acheron_path) = std.sys.Env.var_non_empty("ACHERON_SOCKET") else {
+        fail Startup { why: "ACHERON_SOCKET is not set; the shell runs inside acheron" }
+    }
+    let acheron = std.sys.Unix.connect(acheron_path)?
+    defer std.sys.Net.close_quiet(move acheron)
+    std.sys.Net.send(acheron, std.bytes.of_str("subscribe\n").view_of())?
+
+    let s = Shell { config: load_config(), status: Status { tray: [] }, desktop: Desktop.empty(), out: std.bytes.Bytes.new(), fds: [], closing: [], free_ids: [], panels: [], popup: .None, spawns: [], requests: [], levels: [], icons: Map.new(), dirs: data_dirs() }
+    let rx = std.bytes.Bytes.new()
+    // wl_display.get_registry is id 2; wl_display.sync, id 3, marks the end of the globals.
+    send1(mut s.out, 1, 1, 2)
+    send1(mut s.out, 1, 0, 3)
+    flush(fd, mut s.out)?
+    let synced = false
+    while !synced {
+        receive(fd, mut rx)?
+        while next_msg(mut rx) is .Some(m) {
+            if m.object == 3 { synced = true } else { s.handle(m)? }
+        }
+    }
+    if s.compositor == 0 || s.shm == 0 || s.layer_shell == 0 {
+        fail Startup { why: "the compositor lacks layer shell or another protocol the shell needs" }
+    }
+    for i in 0..s.panels.len() {
+        s.open_bar(i)
+    }
+
+    spawn(SHARE_DISPLAY)
+    push_colours(s.config.theme)
+    // Its own processes, so that a misbehaving application cannot take the bar down.
+    let program = std.sys.Fs.read_link("/proc/self/exe") ?? ""
+    if !program.is_empty() {
+        let quoted = shell_quote(program)
+        if s.config.bar { spawn("$quoted --tray") }
+        if s.config.notifications { spawn("$quoted --notify") }
+    }
+    for command in s.config.startup {
+        spawn(command)
+    }
+
+    let listener = shell_socket()
+    defer close_socket(move listener)
+    let poller = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poller, acheron.borrow(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))?
+    if listener is .Some(socket) {
+        std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: 3 }, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let heard = ""
+    let tray_list = runtime_path("tray")
+    let tray_seen = ""
+    let notices_list = runtime_path("notices")
+    let notices_seen = ""
+    let reload_request = runtime_path("reload")
+    let config_seen = config_text()
+    let power_seen = plugged_in()
+    let due: u64 = 0
+    let look: u64 = 0
+    loop {
+        if std.sys.Clock.now() >= look {
+            look = std.sys.Clock.now() + WATCH_EVERY
+            if tray_list is .Some(path) {
+                let listed = std.sys.Fs.read_text(path) ?? ""
+                if listed != tray_seen {
+                    tray_seen = listed.clone()
+                    due = 0
+                }
+            }
+            if notices_list is .Some(path) {
+                let listed = std.sys.Fs.read_text(path) ?? ""
+                if listed != notices_seen {
+                    notices_seen = listed.clone()
+                    due = 0
+                }
+            }
+            let power = plugged_in()
+            if power_change(power_seen, power) is .Some(level) {
+                s.show_level(level, Reading { percent: battery_percent(), muted: false }, std.sys.Clock.now())
+                // The bar shows the charge too.
+                due = 0
+            }
+            power_seen = power
+            let now = config_text()
+            let asked = false
+            if reload_request is .Some(path) {
+                if std.sys.Fs.exists(path) ?? false {
+                    let _ = (try std.sys.Fs.remove(path)).is_ok()
+                    asked = true
+                }
+            }
+            if asked || now != config_seen {
+                config_seen = now.clone()
+                s.reload()
+            }
+        }
+        if s.config.bar && std.sys.Clock.now() >= due {
+            s.status = read_status()
+            due = std.sys.Clock.now() + STATUS_EVERY
+        }
+        for (level, change) in s.levels {
+            if adjust(level, change) is .Some(reading) { s.show_level(level, reading, std.sys.Clock.now()) }
+            // The bar shows the volume too.
+            due = 0
+        }
+        s.levels = []
+        for command in s.spawns {
+            spawn(command)
+        }
+        s.spawns = []
+        for line in s.requests {
+            tell_acheron(line)
+        }
+        s.requests = []
+        let frame = s.animate(std.sys.Clock.now())
+        s.render()?
+        s.send(fd)?
+
+        let now = std.sys.Clock.now()
+        let wait = if look > now { look - now } else { 0 }
+        if s.config.bar { wait = std.num.min(wait, if due > now { due - now } else { 0 }) }
+        if frame is .Some(soon) { wait = std.num.min(wait, soon) }
+        if std.sys.Poll.wait(mut poller, mut events, .Some(wait))? == 0 { continue }
+        for event in events {
+            if event.token.raw == 1 {
+                receive(fd, mut rx)?
+                while next_msg(mut rx) is .Some(m) {
+                    s.handle(m)?
+                }
+            } else if event.token.raw == 2 {
+                let got = std.bytes.Bytes.new()
+                // acheron gone means the session is over.
+                if std.sys.Net.recv_upto(acheron, mut got, 65536)? == 0 { return }
+                heard.push(std.text.from_utf8_lossy(got.view_of()))
+                s.hear_acheron(mut heard)
+            } else if listener is .Some(socket) {
+                if take_request(socket) is .Some(request) { s.levels.push(request) }
+            }
+        }
+    }
+}
+
+fn close_socket(move socket: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move socket {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => {}
+    }
+}
+
+/// The config and theme files as one text, to notice changes.
+fn config_text() -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = config_dir() else { return "" }
+    let config = std.sys.Fs.read_text("$dir/shell") ?? ""
+    "$config\n${theme_text()}"
+}

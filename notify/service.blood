@@ -23,7 +23,7 @@ const N_CURSOR: u32 = 16
 const IDLE_CHECK: u64 = 5_000_000_000
 
 struct Screen {
-    /// The layer surface has a role and size; then river has accepted them.
+    /// The layer surface has a role and size; then the compositor has accepted them.
     asked: bool = false
     ready: bool = false
     flip: bool = false

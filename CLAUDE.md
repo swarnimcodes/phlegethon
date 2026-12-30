@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 @AGENTS.md
 
-phlegethon is a window manager for the river Wayland compositor (0.4+), written in Blood 0.0.25. It speaks the Wayland wire protocol itself: no libwayland and no C shim. Beyond Blood's standard library it calls only the libc functions in `wayland/system.blood`, Cairo, Pango, librsvg and libjpeg-turbo in `draw/`, and libxkbcommon in `launcher/client.blood`; every symbol and library must also be listed under `ffi` in `package.blood`. `README.md` covers features, default keys and known gaps.
+phlegethon is the desktop shell (bar, launcher, notifications, tray, popups) for the acheron compositor, written in Blood 0.0.25. acheron (the sibling repository `../acheron`) is the compositor and window manager: keys, layouts, monitors and input belong there, never here. It speaks the Wayland wire protocol itself: no libwayland and no C shim. Beyond Blood's standard library it calls only the libc functions in `wayland/system.blood`, Cairo, Pango, librsvg and libjpeg-turbo in `draw/`, and libxkbcommon in `launcher/client.blood`; every symbol and library must also be listed under `ffi` in `package.blood`. `README.md` covers features, default keys and known gaps.
 
 ## Commands
 
@@ -14,7 +14,8 @@ blood test                                    # all tests
 blood test -k "bsp splits" --show-output      # tests matching a name
 blood lint                                    # once, when done
 blood build phlegethon.main -o phlegethon     # binary (gitignored)
-river -c ./phlegethon                         # full session from a TTY, or a nested window
+PATH=../acheron:$PATH ./phlegethon --session  # full session from a TTY, or a nested window
+test/session.sh DIR                           # the whole session hidden, screenshots in DIR
 ./phlegethon --print-config                   # dump the built-in config
 ```
 
@@ -25,10 +26,10 @@ All files are in the one `phlegethon` namespace; folders only group them, so mov
 | Folder | Holds |
 | --- | --- |
 | `main.blood` | argument handling, one branch per process mode |
-| `app/` | the window manager's loop, config and runtime files, sensor readings |
-| `wm/` | the model, river's events, actions, layout, monitors, restarts, touchpad |
+| `shell/` | `--shell` (bar and popup), `--session`, the level socket, acheron's state (pure) |
+| `app/` | running commands, config files, sensor readings, the acheron socket |
 | `wayland/` | wire encoding and the libc calls |
-| `bar/` | bar contents, status modules, pointer, popup timing |
+| `bar/` | bar contents, status modules, hit testing, popup timing (all pure) |
 | `launcher/` | the launcher and dropdowns, both their pure parts and their I/O |
 | `notify/` | the notification daemon: its rules and cards (pure), and its process |
 | `tray/` | D-Bus and the system tray |
@@ -37,66 +38,46 @@ All files are in the one `phlegethon` namespace; folders only group them, so mov
 
 ## Architecture
 
-The core is a state machine from river's events to request bytes, with I/O kept in `main.blood`, `app/`, `wayland/system.blood`, `draw/`, `tray/service.blood`, `notify/service.blood` and `launcher/{client,storage,menu_io}.blood`:
+Each part is its own process and layer-shell client; none places windows. I/O is kept in `main.blood`, `app/`, `shell/{client,session,popup}.blood`, `wayland/system.blood`, `draw/`, `tray/service.blood`, `notify/service.blood` and `launcher/{client,storage,menu_io}.blood`; keep new logic in pure files so tests can call it.
 
-1. `app/session.blood` binds the globals, then loops: flush `out`, run queued `spawns` and `reload`, receive, `next_msg`, `Wm.handle(m, mut out)`.
-2. `Wm.handle` (`wm/events.blood`) dispatches on the object id (display, manager, window, output, seat, layer object, then key or pointer binding) and then on the opcode. Side effects are never performed here: they are left in `wm.spawns`, `wm.reload`, `wm.quit` and `wm.error`.
-3. Key bindings run `Wm.run` (`wm/actions.blood`), which only changes the model.
-4. River's manage and render events drive `wm/emit.blood`, which calls `Wm.place` (model to rectangles, using the pure `wm/layout.blood`) and writes requests.
+`phlegethon --session` writes `acheron_defaults` (the shell's key bindings, launcher and `exec phlegethon --shell`) to `$XDG_RUNTIME_DIR` and execs acheron with `ACHERON_DEFAULTS` naming it, beneath the user's acheron config.
 
-Keep new code on this split so that tests can keep driving `Wm` with synthetic events (see `wm/events_tests.blood`).
+### Talking to acheron
+
+`ACHERON_SOCKET` takes one line per request (`acheron/ipc/protocol.blood`). The shell holds one `subscribe` connection, which sends tab-separated state blocks ending in `end` (`shell/desktop.blood` parses them) and `reloaded` after acheron rereads its config. Everything else (`view`, `activate`, `set border_focused`) is a short connection through `tell_acheron`. A new need of the shell is usually a change to that protocol first.
 
 ### Protocol
 
-There are no generated bindings. Every request and event is a bare opcode number: its 0-based position among the `<request>` or `<event>` elements of that interface in `/usr/share/river-protocols/stable/*.xml`. Check the XML before adding or changing one.
-
-- Window management state may only be sent during a manage sequence (`Wm.manage`, which also renders before `manage_finish`). A render sequence may only send rendering state (position, visibility, borders, stacking, clip). Event handlers and actions therefore change the model and let the next sequence report it; the exceptions in `wm/events.blood` are object creation, destruction and `manage_dirty` (in `set_config`).
-- Requests are sent only on change, tracked by `Window.sent_*`, `Seat.focus_sent` and the `enabled` flags. Set `focus_sent = RESEND` to force focus to be sent again.
-- Client object ids must have no gaps. Allocate with `Wm.new_id`, which reuses ids freed by `wl_display.delete_id`. The startup binding order in `app/session.blood` depends on this, and the manager is bound last because its events need the other globals.
-- Requests newer than protocol version 1 are gated on `wm.version` (the negotiated version, at most 4).
+There are no generated bindings. Every request and event is a bare opcode number: its 0-based position among the `<request>` or `<event>` elements of that interface in the protocol XML. Check the XML before adding or changing one. Client object ids must have no gaps: the shell allocates with `Shell.new_id`, which reuses ids freed by `wl_display.delete_id`; the launcher's are the `L_*` constants, created in ascending order.
 
 ### Bar
 
-`bar/bar.blood` describes each bar as `DrawOp`s and queues `ShmJob`s in `wm.shm_jobs`; `present` in `app/session.blood` carries them out (drawing with `draw/paint_bar.blood`) before flushing, attaching new memory descriptors to the bytes. It is off until `wm.compositor` and `wm.shm` are set, which the older tests leave at zero. Use `Wm.work_area`, not an output's area, to position windows.
-
-To check it visually, run `river -c <script that execs ./phlegethon>` inside a session, then `grim` with `WAYLAND_DISPLAY` set to the nested display. `WLR_WL_OUTPUTS=2` gives it two monitors, and `wlr-randr --output WL-2 --off` unplugs one.
+`bar/bar.blood` turns a `BarView` and `Status` into `DrawOp`s; `shell/client.blood` draws them into shared memory (`draw/paint_bar.blood`) only when the content changed. A bar is made for each `wl_output` and named by it, which is how it finds its screen in acheron's state.
 
 ### Dropdowns and tray
 
 `phlegethon --menu wifi|bluetooth|sound|power|tray` is the launcher with a fixed list (`launcher/menus.blood`, `launcher/sound.blood`, `tray/traymenu.blood`). Work that should keep the panel open is a `Job`; secrets go in its `input`, never its arguments.
 
-`phlegethon --tray` is a separate process that owns `org.kde.StatusNotifierWatcher`, speaking D-Bus itself (`tray/dbus.blood`, pure; `tray/tray.blood`, the state machine). It writes the icons to `phlegethon-<display>.tray`, which the window manager reads. Test it in a nested river under `dbus-run-session`, and stop the processes it leaves behind.
-
-The window manager binds `wl_seat` only for hovering, scrolling and tray clicks on the bar (`bar/pointer.blood`); other bar clicks come from river's `shell_surface_interaction`.
+`phlegethon --tray` is a separate process that owns `org.kde.StatusNotifierWatcher`, speaking D-Bus itself (`tray/dbus.blood`, pure; `tray/tray.blood`, the state machine). It writes the icons to `phlegethon-<display>.tray`, which the shell reads. Test it under `dbus-run-session`, and stop the processes it leaves behind.
 
 ### Notifications
 
-`phlegethon --notify` is a separate process serving `org.freedesktop.Notifications`: `notify/notice.blood` holds the rules, `notify/card.blood` cleans text and images and hit-tests, `draw/paint_notice.blood` draws one fixed-size layer surface whose input region is the cards. The window manager queues it in `wm.startup`, because a layer surface made before river's first reply is closed. What expires unanswered goes to `notify/history.blood`, written to `phlegethon-<display>.notices`; the bar counts the unread ones, and the center (`--menu notifications`, a launcher panel) reads the file and changes it only by calling the daemon (`org.phlegethon.Notifications`). River gives applications no way to raise a window, so opening one sends its names to the window manager's `phlegethon-<display>.focus` socket (`app/focus.blood`, `wm/activate.blood`).
+`phlegethon --notify` is a separate process serving `org.freedesktop.Notifications`: `notify/notice.blood` holds the rules, `notify/card.blood` cleans text and images and hit-tests, `draw/paint_notice.blood` draws one fixed-size layer surface whose input region is the cards. What expires unanswered goes to `notify/history.blood`, written to `phlegethon-<display>.notices`; the bar counts the unread ones, and the center (`--menu notifications`, a launcher panel) reads the file and changes it only by calling the daemon (`org.phlegethon.Notifications`). Opening one sends its application's names to acheron (`activate`).
 
-Test it in a nested river under `dbus-run-session` (with `WLR_BACKENDS=headless`, since a hidden nested window never draws), never on the session bus, and stop only processes by id: a name pattern such as `phlegethon --restarted` also matches the running session.
+Test with `test/session.sh`, which has its own runtime directory, config and session bus and stand-ins for `systemctl`, `wpctl` and `brightnessctl`. Never test on the user's session bus, and stop only processes by id: a name pattern can match the running session.
 
-### Model
+### Restarting and reloading
 
-- `wm.windows` order is the tiling order, so moving a window means reordering it (`Wm.swap`).
-- `wm.history` is focus order, most recent last. The focused window is derived from it and the active output's workspace.
-- Each output shows one of nine workspaces. A workspace with a `Wm.home` (assigned to a connected monitor) may only be shown there, and `Wm.settle` enforces that at each manage sequence.
-- Output names arrive from `wl_output`, after the output itself.
-- `wm.layouts` and `wm.ratios` are indexed by workspace number, with slot 0 unused.
-
-### Restarts
-
-`wm/session.blood` turns the model into text and back; `app/session.blood` writes it to `$XDG_RUNTIME_DIR/phlegethon-<display>.state` on change and reads it at startup. State that should survive a restart must be added to both `Wm.snapshot` and `parse_session`. Windows are matched by river's `identifier`, and monitors by name, which arrives after the first manage sequence.
+The shell keeps no window state. It checks the `shell` and `theme` files once a second and applies changes; the launcher asks for a reload by writing `phlegethon-<display>.reload`.
 
 ### Launcher
 
-Commands are data (`launcher/commands.blood`, the user's `commands` file). Typed words reach a shell only as `$1`, never as script text. The window manager checks the theme file once a second and applies changes; the launcher asks for a config reload by writing `phlegethon-<display>.reload`.
-
-`phlegethon --launcher` is a separate process and Wayland client, not part of the window manager. `launcher/launcher.blood` and `launcher/apps.blood` are pure; `launcher/client.blood` does the I/O and uses `recvmsg` because the keymap arrives as a descriptor. Its object ids are the `L_*` constants and must be created in ascending order. To test typing, send keys to a nested river with a virtual-keyboard client.
+Commands are data (`launcher/commands.blood`, the user's `commands` file). Typed words reach a shell only as `$1`, never as script text. `phlegethon --launcher` is a separate process: `launcher/launcher.blood` and `launcher/apps.blood` are pure; `launcher/client.blood` does the I/O and uses `recvmsg` because the keymap arrives as a descriptor.
 
 ### Theme
 
-Colours and fonts come only from `wm.config.theme` (`config/theme.blood`), loaded from its own file beside the config. Do not hard-code a colour; add a semantic field to `Theme` if none fits.
+Colours and fonts come only from `Config.theme` (`config/theme.blood`), loaded from its own file beside the config. Do not hard-code a colour; add a semantic field to `Theme` if none fits. Window borders are sent to acheron from it.
 
-### Adding a key action or config directive
+### Adding a config directive
 
-An action needs the `Action` variant and `parse_action` (`config/config.blood`), parsing (`config/parse.blood`), handling in `Wm.run` or `run_on_window` (`wm/actions.blood`), and usually a line in `config/default_config.blood` and the README key table. A directive goes in `Config` and `apply_line` (`config/parse.blood`). A key with a multi-character name must be listed in `parse_keysym`.
+A directive goes in `Config` (`config/config.blood`), `apply_line` (`config/parse.blood`), `default_config` and the README. Key bindings are acheron's; the shell's own defaults for them are in `acheron_defaults`.

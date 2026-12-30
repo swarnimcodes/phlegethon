@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Phlegethon
-Comment=River with the phlegethon window manager
-Exec=river -c /usr/local/bin/phlegethon
+Comment=The acheron compositor with the phlegethon shell
+Exec=/usr/local/bin/phlegethon --session
 Type=Application
-DesktopNames=river
+DesktopNames=phlegethon;wlroots

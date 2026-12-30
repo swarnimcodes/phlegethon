@@ -23,7 +23,7 @@ fn load_theme() -> Theme needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     Theme {}
 }
 
-/// The user's config, or the built-in one if it is missing or broken, with the theme.
+/// The user's `shell` file, or the built-in one if it is missing or broken, with the theme.
 fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let config = read_config()
     config.theme = load_theme()
@@ -32,7 +32,7 @@ fn load_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
 fn read_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if config_dir() is .Some(dir) {
-        let path = "$dir/config"
+        let path = "$dir/shell"
         if std.sys.Fs.exists(path) ?? false {
             try {
                 return parse_config(std.sys.Fs.read_text(path)?)?
@@ -43,11 +43,6 @@ fn read_config() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     }
     parse_config(default_config()) ?? Config.empty()
-}
-
-/// Where state is kept between restarts: one file per Wayland display.
-fn session_path() -> Option<str> needs { std.sys.Env } {
-    runtime_path("state")
 }
 
 /// A file in `$XDG_RUNTIME_DIR` belonging to this display.

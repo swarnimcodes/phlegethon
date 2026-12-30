@@ -1,0 +1,62 @@
+/// What every part that is a Wayland client shares: running commands, and the connection.
+namespace phlegethon
+
+/// Hands the display to the user's services. Does nothing if they already have another live one.
+/// `$$` is a literal dollar.
+const SHARE_DISPLAY: str = "old=$$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p'); [ -n \"$$old\" ] && [ \"$$old\" != \"$$WAYLAND_DISPLAY\" ] && [ -S \"$$XDG_RUNTIME_DIR/$$old\" ] && exit 0; dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; systemctl --user reset-failed 'xdg-desktop-portal*'; systemctl --user try-restart xdg-desktop-portal-gtk.service xdg-desktop-portal.service"
+
+pub struct Startup {
+    why: str
+}
+
+/// What `wl_registry` advertised for the globals we use. A zero name means absent.
+@derive(Copy)
+struct Global {
+    name: u32 = 0
+    version: u32 = 0
+}
+
+/// Runs `cmd` in the background through the shell, which exits at once and leaves no zombie.
+fn spawn(cmd: str) needs { std.sys.Process, std.sys.Stdio } {
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, "{ $cmd\n} &")
+    shell.stdout = .Inherit
+    shell.stderr = .Inherit
+    try {
+        let _ = std.sys.Process.run_status(shell)?
+    } catch {
+        _ => std.sys.Stdio.eprintln("phlegethon: cannot run $cmd"),
+    }
+}
+
+fn flush(fd: std.os.Fd, mut out: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError } {
+    if out.len() > 0 {
+        std.sys.Net.send(fd, out.view_of())?
+        out.clear()
+    }
+}
+
+fn receive(fd: std.os.Fd, mut rx: std.bytes.Bytes) needs { std.sys.Net } fails { std.sys.IoError, Startup } {
+    if std.sys.Net.recv_upto(fd, mut rx, 65536)? == 0 {
+        fail Startup { why: "the compositor closed the connection" }
+    }
+}
+
+fn bind_global(mut out: std.bytes.Bytes, g: Global, interface: str, version: u32, id: u32) {
+    let at = begin_msg(mut out, 2, 0)
+    put_u32(mut out, g.name)
+    put_str(mut out, interface)
+    put_u32(mut out, version)
+    put_u32(mut out, id)
+    end_msg(mut out, at)
+}
+
+fn socket_path() -> str needs { std.sys.Env } fails { Startup } {
+    let display = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "wayland-0"
+    if display.starts_with("/") { return display }
+    let .Some(dir) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else {
+        fail Startup { why: "XDG_RUNTIME_DIR is not set" }
+    }
+    "$dir/$display"
+}
